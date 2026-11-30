@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Harness manual de isolamento RLS</title>
+  <style>
+    :root { color-scheme: light; font: 16px/1.5 system-ui, sans-serif; color: #20251f; background: #f5f6f1; }
+    body { max-width: 1050px; margin: 0 auto; padding: 24px; }
+    h1, h2 { line-height: 1.2; }
+    h1 { margin-bottom: 8px; }
+    .warning, .panel { background: white; border: 1px solid #d9ded4; border-radius: 12px; padding: 18px; margin: 16px 0; }
+    .warning { border-left: 5px solid #b66a08; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+    label { display: block; font-weight: 600; margin: 10px 0 4px; }
+    input { box-sizing: border-box; width: 100%; padding: 9px; border: 1px solid #aeb6a8; border-radius: 6px; }
+    button { margin: 8px 6px 0 0; padding: 9px 12px; border: 0; border-radius: 6px; background: #245e43; color: white; cursor: pointer; }
+    button.secondary { background: #48544b; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    pre { overflow: auto; padding: 12px; background: #f0f2ec; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #results li { margin: 10px 0; }
+    .muted { color: #596258; }
+    @media (max-width: 600px) { body { padding: 14px; } }
+  </style>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="./rls-test.js" defer></script>
+</head>
+<body>
+  <h1>Harness manual de isolamento RLS</h1>
+  <p>Ferramenta de teste isolada para <code>public.gestor_backups</code>. Usa apenas payloads fictícios e a chave publicável do projeto.</p>
+  <section class="warning" role="alert">
+    <strong>Importante antes de usar</strong>
+    <p>Este harness não executa ações automaticamente, mas os botões de escrita enviam registros de teste ao projeto Supabase e não os apagam. Use somente com autorização explícita e ambiente aprovado. Nunca use dados reais nem uma chave <code>service_role</code>.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Configuração local</h2>
+    <label for="project-url">URL do projeto Supabase</label>
+    <input id="project-url" autocomplete="url" value="https://pmjgndhaqghchzqvzxsr.supabase.co">
+    <label for="publishable-key">Chave publicável</label>
+    <input id="publishable-key" type="password" autocomplete="off" spellcheck="false" aria-describedby="key-note">
+    <p id="key-note" class="muted">Cole localmente a chave publicável já usada pelo aplicativo. O harness não a exibe em resultados nem a grava em arquivo; ela permanece no campo apenas durante esta sessão da página.</p>
+    <button id="configure" type="button">Preparar clientes de teste</button>
+    <span id="client-status" role="status" aria-live="polite">Clientes ainda não preparados.</span>
+  </section>
+
+  <div class="grid">
+    <section class="panel" aria-labelledby="account-a-title">
+      <h2 id="account-a-title">Conta A</h2>
+      <label for="email-a">E-mail de teste A</label>
+      <input id="email-a" type="email" autocomplete="username">
+      <label for="password-a">Senha de teste A</label>
+      <input id="password-a" type="password" autocomplete="off">
+      <button id="login-a" type="button" disabled>Entrar como A</button>
+      <button id="logout-a" class="secondary" type="button" disabled>Sair de A</button>
+      <p id="status-a" role="status" aria-live="polite">Sem sessão A.</p>
+      <button id="read-own-a" type="button" disabled>Ler backup de teste A</button>
+      <button id="insert-a" type="button" disabled>Preparar INSERT próprio A</button>
+      <button id="update-own-a" type="button" disabled>Preparar UPDATE próprio A</button>
+      <button id="read-b-as-a" type="button" disabled>A tenta ler UUID de B</button>
+      <button id="insert-b-as-a" type="button" disabled>A tenta inserir para UUID de B</button>
+      <button id="update-b-as-a" type="button" disabled>A tenta atualizar backup de teste B</button>
+    </section>
+
+    <section class="panel" aria-labelledby="account-b-title">
+      <h2 id="account-b-title">Conta B</h2>
+      <label for="email-b">E-mail de teste B</label>
+      <input id="email-b" type="email" autocomplete="username">
+      <label for="password-b">Senha de teste B</label>
+      <input id="password-b" type="password" autocomplete="off">
+      <button id="login-b" type="button" disabled>Entrar como B</button>
+      <button id="logout-b" class="secondary" type="button" disabled>Sair de B</button>
+      <p id="status-b" role="status" aria-live="polite">Sem sessão B.</p>
+      <button id="read-own-b" type="button" disabled>Ler backup de teste B</button>
+      <button id="read-a-as-b" type="button" disabled>B tenta ler UUID de A</button>
+      <button id="insert-b" type="button" disabled>Preparar INSERT próprio B</button>
+      <button id="update-own-b" type="button" disabled>Preparar UPDATE próprio B</button>
+      <button id="verify-b" type="button" disabled>B verifica seu backup após teste cruzado</button>
+    </section>
+  </div>
+
+  <section class="panel">
+    <h2>Cliente sem autenticação</h2>
+    <p class="muted">Cada teste abaixo é iniciado individualmente. O resultado esperado inclui negação por privilégio (por exemplo, SQLSTATE <code>42501</code>), não apenas lista vazia.</p>
+    <button id="anon-select" type="button" disabled>Testar SELECT anônimo</button>
+    <button id="anon-insert" type="button" disabled>Preparar INSERT anônimo</button>
+    <button id="anon-update" type="button" disabled>Testar UPDATE anônimo</button>
+  </section>
+
+  <section class="panel">
+    <h2>Pré-visualização de escrita</h2>
+    <div id="write-preview" hidden>
+      <h3 id="write-preview-title"></h3>
+      <p>Revise o payload fictício completo. A escrita só ocorre após clicar em “Confirmar esta operação” e aprovar a confirmação individual.</p>
+      <pre id="write-preview-payload"></pre>
+      <button id="write-confirm" type="button" disabled>Confirmar esta operação</button>
+      <button id="write-cancel" class="secondary" type="button">Cancelar escrita</button>
+    </div>
+    <p id="write-preview-empty" class="muted">Nenhuma escrita preparada.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Resultados</h2>
+    <p>Resultados mostram contagens, UUIDs das sessões e erros/códigos relevantes. Payloads de dados de linhas não são exibidos.</p>
+    <ol id="results" aria-live="polite"></ol>
+  </section>
+</body>
+</html>

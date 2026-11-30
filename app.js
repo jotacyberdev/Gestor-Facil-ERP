@@ -175,6 +175,11 @@ const TABLES = {
 };
 
 let state = readStore();
+let authSession = null;
+const supabaseClient = window.supabase?.createClient(
+  "https://pmjgndhaqghchzqvzxsr.supabase.co",
+  "sb_publishable_8J4eRBN3piYfSZkdTZD45g_SqFwtSWO"
+);
 let activeView = "dashboard";
 let editingId = null;
 let toastTimer = null;
@@ -233,15 +238,29 @@ function ensureUserSchema(user) {
 }
 
 function currentUser() {
-  if (!state.current || !state.users[state.current]) return null;
-  return ensureUserSchema(state.users[state.current]);
+  if (!authSession?.user) return null;
+  const profile = authSession.user.user_metadata || {};
+  const workspaceKey = `gestor-facil-auth-user:${authSession.user.id}`;
+  let workspace = {};
+  try {
+    workspace = JSON.parse(localStorage.getItem(workspaceKey) || "{}");
+  } catch {
+    workspace = {};
+  }
+  return ensureUserSchema({
+    ...workspace,
+    email: authSession.user.email || "",
+    nome: profile.nome || workspace.nome || authSession.user.email || "",
+    profissao: profile.profissao || workspace.profissao || ""
+  });
 }
 
 function persistUser() {
+  if (!authSession?.user) return;
   const user = currentUser();
   if (!user) return;
-  state.users[state.current] = user;
-  saveStore();
+  const { passwordHash, salt, ...workspace } = user;
+  localStorage.setItem(`gestor-facil-auth-user:${authSession.user.id}`, JSON.stringify(workspace));
 }
 
 function records(key) {
@@ -2069,14 +2088,7 @@ function renderSettings() {
               <label for="settings-profession">Profissão ou área</label>
               <input id="settings-profession" name="profissao" value="${safe(user.profissao || "")}">
             </div>
-            <div class="field">
-              <label for="settings-password">Nova senha</label>
-              <input id="settings-password" name="senha" type="password" minlength="6" autocomplete="new-password" placeholder="Deixe em branco para manter">
-            </div>
-            <div class="field">
-              <label for="settings-confirm-password">Confirmar nova senha</label>
-              <input id="settings-confirm-password" name="confirmacao" type="password" minlength="6" autocomplete="new-password" placeholder="Repita a nova senha">
-            </div>
+            <p class="muted full">A alteração de senha será feita pelo fluxo de recuperação do Supabase Auth.</p>
           </div>
           <div class="dialog-actions">
             <button class="primary-button" type="submit">Salvar alterações</button>
@@ -2092,8 +2104,8 @@ function renderSettings() {
           Restaurar Backup (.json)
           <input type="file" id="import-json-input" accept=".json,application/json" hidden>
         </label>
-        <button type="button" class="secondary-button" data-action="cloud-save">Salvar na Nuvem (Supabase)</button>
-        <button type="button" class="secondary-button" data-action="cloud-load">Baixar da Nuvem</button>
+        <button type="button" class="secondary-button" data-action="cloud-save" disabled title="Aguardando conclusão dos testes de segurança">Salvar na Nuvem (Supabase) — testes pendentes</button>
+        <button type="button" class="secondary-button" data-action="cloud-load" disabled title="Aguardando conclusão dos testes de segurança">Baixar da Nuvem — testes pendentes</button>
       </div>
         <button class="danger-button" data-action="clear-data" style="margin-top:13px">Apagar meus dados</button>
       </aside>
@@ -2172,40 +2184,69 @@ function renderAuth(mode, error = "") {
   document.querySelector('[data-action="auth-switch"]').addEventListener("click", () => renderAuth(signup ? "login" : "signup"));
 }
 
-async function passwordDigest(password, salt) {
-  const input = new TextEncoder().encode(`${salt}:${password}`);
-  const digest = await crypto.subtle.digest("SHA-256", input);
-  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
-}
-
 async function handleAuth(event) {
   event.preventDefault();
+  if (!supabaseClient) return renderAuth(event.currentTarget.dataset.mode, "Não foi possível carregar o serviço de autenticação. Verifique sua conexão e tente novamente.");
   const form = new FormData(event.currentTarget);
   const email = String(form.get("email") || "").trim().toLowerCase();
   const password = String(form.get("senha") || "");
   const mode = event.currentTarget.dataset.mode;
-  if (mode === "signup") {
-    if (password !== form.get("confirmacao")) return renderAuth(mode, "As senhas não coincidem.");
-    if (state.users[email]) return renderAuth(mode, "Já existe uma conta com este e-mail.");
-    const salt = crypto.randomUUID();
-    state.users[email] = ensureUserSchema({
-      email,
-      nome: String(form.get("nome") || "").trim(),
-      profissao: String(form.get("profissao") || "").trim(),
-      fotoPerfil: "",
-      salt,
-      passwordHash: await passwordDigest(password, salt)
-    });
-  } else {
-    const user = state.users[email];
-    if (!user || user.passwordHash !== await passwordDigest(password, user.salt)) {
-      return renderAuth(mode, "E-mail ou senha não conferem.");
+  if (mode === "signup" && password !== form.get("confirmacao")) return renderAuth(mode, "As senhas não coincidem.");
+  const submit = document.querySelector('#auth-form button[type="submit"]');
+  if (submit) submit.disabled = true;
+  try {
+    if (mode === "signup") {
+      const { data, error } = await supabaseClient.auth.signUp({
+        email,
+        password,
+        options: { data: { nome: String(form.get("nome") || "").trim(), profissao: String(form.get("profissao") || "").trim() } }
+      });
+      if (error) throw error;
+      if (!data.session) {
+        renderAuth("login");
+        const box = document.querySelector(".auth-box");
+        box?.insertAdjacentHTML("afterbegin", '<div class="auth-error" role="status">Cadastro recebido. Confirme seu e-mail antes de entrar.</div>');
+        return;
+      }
+      authSession = data.session;
+    } else {
+      const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+      if (error) throw error;
+      authSession = data.session;
     }
+    activeView = "dashboard";
+    render();
+  } catch (error) {
+    renderAuth(mode, error?.message || "Não foi possível autenticar. Confira os dados e tente novamente.");
   }
-  state.current = email;
-  saveStore();
-  activeView = "dashboard";
-  render();
+}
+
+async function signOut() {
+  if (!supabaseClient || !authSession) return renderAuth("login");
+  const { error } = await supabaseClient.auth.signOut();
+  if (error) return toast("Não foi possível encerrar a sessão. Tente novamente.");
+  authSession = null;
+  renderAuth("login");
+}
+
+async function initializeAuth() {
+  if (!supabaseClient) {
+    renderAuth("login", "Serviço de autenticação indisponível. Verifique sua conexão.");
+    return;
+  }
+  renderAuth("login");
+  const { data, error } = await supabaseClient.auth.getSession();
+  if (error) {
+    renderAuth("login", "Não foi possível recuperar sua sessão. Tente entrar novamente.");
+    return;
+  }
+  authSession = data.session;
+  supabaseClient.auth.onAuthStateChange((_event, session) => {
+    authSession = session;
+    if (!session) renderAuth("login");
+    else render();
+  });
+  if (authSession) render();
 }
 
 /* ===================== FORMULÁRIOS MODAIS GENÉRICOS & VALIDAÇÕES ===================== */
@@ -2534,20 +2575,18 @@ function exportarBackupJSON() {
 
 function importarBackupJSON(file) {
   if (!file) return;
+  if (!authSession?.user) return toast("Entre na sua conta para importar um backup.");
   const reader = new FileReader();
   reader.onload = () => {
     try {
       const parsed = JSON.parse(String(reader.result || "{}"));
       if (!parsed || typeof parsed !== "object") throw new Error("Arquivo inválido");
-      const currentEmail = state.current;
-      state.users[currentEmail] = ensureUserSchema({
-        ...parsed,
-        email: currentEmail,
-        passwordHash: currentUser().passwordHash,
-        salt: currentUser().salt
-      });
-      saveStore();
-      toast("Backup restaurado com sucesso!");
+      if (!confirm("Este backup será importado para a conta autenticada atual. Os dados legados existentes não serão removidos. Continuar?")) return;
+      const { passwordHash, salt, ...backupData } = parsed;
+      const user = ensureUserSchema({ ...currentUser(), ...backupData, email: authSession.user.email || "" });
+      const { passwordHash: ignoredHash, salt: ignoredSalt, ...workspace } = user;
+      localStorage.setItem(`gestor-facil-auth-user:${authSession.user.id}`, JSON.stringify(workspace));
+      toast("Backup importado para o espaço local desta conta. Os dados legados foram preservados.");
       render();
     } catch {
       toast("Arquivo JSON inválido. Selecione um backup exportado pelo Gestor Fácil.");
@@ -2557,61 +2596,103 @@ function importarBackupJSON(file) {
 }
 const SUPABASE_URL = "https://pmjgndhaqghchzqvzxsr.supabase.co";
 const SUPABASE_KEY = "sb_publishable_8J4eRBN3piYfSZkdTZD45g_SqFwtSWO";
+const BACKUP_SYNC_ENABLED = false;
+
+function authenticatedBackupContext() {
+  const userId = authSession?.user?.id;
+  const accessToken = authSession?.access_token;
+  if (!supabaseClient || !userId || !accessToken) throw new Error("AUTH_REQUIRED");
+  return { userId, accessToken };
+}
+
+function sanitizeBackup(value) {
+  if (Array.isArray(value)) return value.map(sanitizeBackup);
+  if (!value || typeof value !== "object") return value;
+  const blocked = new Set([
+    "passwordhash",
+    "passworddigest",
+    "password",
+    "senha",
+    "salt",
+    "tokenintegracao",
+    "accesstoken",
+    "refreshtoken",
+    "secret",
+    "apikey",
+    "privatekey",
+    "credentials",
+    "authorization",
+    "service_role"
+  ]);
+  return Object.fromEntries(Object.entries(value)
+    .filter(([key]) => !blocked.has(key.toLowerCase()))
+    .map(([key, entry]) => [key, sanitizeBackup(entry)]));
+}
+
+function reportBackupError(error, operation) {
+  const code = error?.code || "";
+  if (!authSession?.user || code === "AUTH_REQUIRED" || code === "PGRST301" || code === "401") {
+    toast("Sua sessão expirou. Entre novamente para continuar.");
+  } else if (code === "42501" || code === "403") {
+    toast("O Supabase recusou o acesso. Verifique a sessão e as políticas RLS.");
+  } else {
+    toast(`Não foi possível ${operation} o backup. Verifique sua conexão e tente novamente.`);
+  }
+}
 
 async function salvarNaNuvemSupabase() {
-  const user = currentUser();
-  if (!user) return;
+  if (!BACKUP_SYNC_ENABLED) return toast("Sincronização indisponível até a conclusão dos testes de segurança.");
   try {
-    const res = await fetch(`${SUPABASE_URL}/rest/v1/gestor_backups`, {
-      method: "POST",
-      headers: {
-        apikey: SUPABASE_KEY,
-        Authorization: `Bearer ${SUPABASE_KEY}`,
-        "Content-Type": "application/json",
-        Prefer: "resolution=merge-duplicates"
-      },
-      body: JSON.stringify({
-        email: state.current,
-        dados: user,
-        atualizado_em: new Date().toISOString()
-      })
-    });
-    if (!res.ok) throw new Error("Falha ao sincronizar");
-    toast("Dados salvos na nuvem (Supabase) com sucesso!");
-  } catch {
-    toast("Erro ao conectar com o Supabase. Verifique a chave.");
+    const { userId } = authenticatedBackupContext();
+    const user = currentUser();
+    if (!user) throw Object.assign(new Error("AUTH_REQUIRED"), { code: "AUTH_REQUIRED" });
+
+    const { data: existing, error: readError } = await supabaseClient
+      .from("gestor_backups")
+      .select("user_id, atualizado_em")
+      .eq("user_id", userId);
+    if (readError) throw readError;
+    if (existing.length > 1) throw new Error("Mais de um backup remoto associado a esta conta; sincronização cancelada.");
+    if (existing.length && !confirm("Já existe backup remoto para esta conta. Substituí-lo pelo backup local?")) return;
+
+    const payload = {
+      user_id: userId,
+      email: authSession.user.email || "",
+      dados: sanitizeBackup(user),
+      atualizado_em: new Date().toISOString()
+    };
+    const result = existing.length
+      ? await supabaseClient.from("gestor_backups").update(payload).eq("user_id", userId).select("user_id")
+      : await supabaseClient.from("gestor_backups").insert(payload).select("user_id");
+    if (result.error) throw result.error;
+    if (!result.data?.length) throw new Error("RLS não confirmou gravação do backup.");
+    toast("Backup sincronizado com segurança.");
+  } catch (error) {
+    reportBackupError(error, "gravar");
   }
 }
 
 async function carregarDaNuvemSupabase() {
-  if (!state.current) return;
+  if (!BACKUP_SYNC_ENABLED) return toast("Sincronização indisponível até a conclusão dos testes de segurança.");
   try {
-    const res = await fetch(
-      `${SUPABASE_URL}/rest/v1/gestor_backups?email=eq.${encodeURIComponent(state.current)}&select=dados`,
-      {
-        headers: {
-          apikey: SUPABASE_KEY,
-          Authorization: `Bearer ${SUPABASE_KEY}`
-        }
-      }
-    );
-    if (!res.ok) throw new Error("Falha ao buscar");
-    const rows = await res.json();
-    if (!rows.length || !rows[0].dados) {
-      toast("Nenhum backup encontrado na nuvem para este e-mail.");
-      return;
-    }
-    state.users[state.current] = ensureUserSchema({
-      ...rows[0].dados,
-      email: state.current,
-      passwordHash: currentUser().passwordHash,
-      salt: currentUser().salt
-    });
-    saveStore();
-    toast("Dados restaurados da nuvem (Supabase)!");
+    const { userId } = authenticatedBackupContext();
+    const { data, error } = await supabaseClient
+      .from("gestor_backups")
+      .select("user_id, dados, atualizado_em")
+      .eq("user_id", userId);
+    if (error) throw error;
+    if (!data.length) return toast("Não há backup remoto para esta conta.");
+    if (data.length !== 1) throw new Error("Foram encontrados vários backups para esta conta; nada foi alterado.");
+    if (!confirm("Substituir os dados locais desta conta pelo backup remoto? Os dados legados não serão removidos.")) return;
+
+    const remote = sanitizeBackup(data[0].dados);
+    const user = ensureUserSchema({ ...remote, email: authSession.user.email || "" });
+    const { passwordHash, salt, ...workspace } = user;
+    localStorage.setItem(`gestor-facil-auth-user:${userId}`, JSON.stringify(workspace));
+    toast("Backup remoto carregado. Os dados legados foram preservados.");
     render();
-  } catch {
-    toast("Erro ao baixar dados do Supabase.");
+  } catch (error) {
+    reportBackupError(error, "carregar");
   }
 }
 
@@ -2774,31 +2855,17 @@ function bindAppEvents() {
   document.querySelector("#settings-form")?.addEventListener("submit", async event => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const oldEmail = state.current;
     const newEmail = String(form.get("email") || "").trim().toLowerCase();
     const newNome = String(form.get("nome") || "").trim();
-    const newPassword = String(form.get("senha") || "");
 
     if (!newNome) return toast("Informe seu nome completo.");
     if (!newEmail) return toast("Informe um e-mail válido.");
-    if (newEmail !== oldEmail && state.users[newEmail]) return toast("Já existe uma conta com este e-mail.");
-    if (newPassword && newPassword !== form.get("confirmacao")) return toast("As senhas não coincidem.");
-
-    const user = currentUser();
-    user.nome = newNome;
-    user.profissao = String(form.get("profissao") || "").trim();
-    user.email = newEmail;
-
-    if (newPassword) {
-      user.salt = crypto.randomUUID();
-      user.passwordHash = await passwordDigest(newPassword, user.salt);
-    }
-    if (newEmail !== oldEmail) {
-      state.users[newEmail] = user;
-      delete state.users[oldEmail];
-      state.current = newEmail;
-    }
-    persistUser();
+    if (!authSession?.user || !supabaseClient) return toast("Sua sessão expirou. Entre novamente.");
+    if (newEmail !== (authSession.user.email || "").toLowerCase()) return toast("Para alterar o e-mail, use o fluxo de alteração do Supabase Auth.");
+    const { error } = await supabaseClient.auth.updateUser({ data: { nome: newNome, profissao: String(form.get("profissao") || "").trim() } });
+    if (error) return toast("Não foi possível atualizar o perfil.");
+    const { data } = await supabaseClient.auth.getSession();
+    authSession = data.session;
     toast("Perfil atualizado.");
     render();
   });
@@ -2812,18 +2879,17 @@ function bindAppEvents() {
 function handleAction(action) {
   const [verb, key, id] = action.split(":");
   if (action === "menu") { document.querySelector("#sidebar")?.classList.toggle("open"); return; }
-  if (action === "logout") { state.current = null; saveStore(); renderAuth("login"); return; }
+  if (action === "logout") { signOut(); return; }
   if (action === "quick-add") return showQuickAdd();
   if (action === "new-nf") return openNewFiscalDialog();
   if (action === "export-json") { exportarBackupJSON(); return; }
   if (action === "cloud-save") { salvarNaNuvemSupabase(); return; }
   if (action === "cloud-load") { carregarDaNuvemSupabase(); return; }
   if (action === "clear-data") {
-    if (confirm("Isso apagará sua conta e todos os registros deste navegador. Continuar?")) {
-      delete state.users[state.current];
-      state.current = null;
-      saveStore();
-      renderAuth("signup");
+    if (!authSession?.user) return renderAuth("login");
+    if (confirm("Isso apagará o espaço local desta conta neste navegador. Os dados legados serão preservados. Continuar?")) {
+      localStorage.removeItem(`gestor-facil-auth-user:${authSession.user.id}`);
+      render();
     }
     return;
   }
@@ -2864,4 +2930,4 @@ function showQuickAdd() {
   }));
 }
 
-render();
+initializeAuth();
