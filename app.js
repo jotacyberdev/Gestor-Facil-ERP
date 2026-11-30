@@ -2167,31 +2167,78 @@ function renderAuth(mode, error = "") {
           <p class="eyebrow">${signup ? "Comece por aqui" : "Que bom ter você de volta"}</p>
           <h2>${signup ? "Crie seu espaço" : "Acesse sua conta"}</h2>
           <p>${signup ? "Seus dados ficam organizados e separados por conta." : "Entre para cuidar do seu negócio."}</p>
-          ${error ? `<div class="auth-error">${safe(error)}</div>` : ""}
           <form id="auth-form" data-mode="${mode}">
+            <div class="auth-error" id="auth-form-error" role="alert" aria-live="assertive" ${error ? "" : "hidden"}>${error ? safe(error) : ""}</div>
             ${signup ? `<div class="field"><label for="auth-name">Nome completo</label><input id="auth-name" name="nome" autocomplete="name" required></div>` : ""}
             <div class="field"><label for="auth-email">E-mail</label><input id="auth-email" name="email" type="email" autocomplete="email" required></div>
             <div class="field"><label for="auth-password">Senha</label><input id="auth-password" name="senha" type="password" autocomplete="${signup ? "new-password" : "current-password"}" minlength="6" required></div>
             ${signup ? `<div class="field"><label for="auth-confirm-password">Confirmar senha</label><input id="auth-confirm-password" name="confirmacao" type="password" autocomplete="new-password" minlength="6" required></div>` : ""}
             ${signup ? `<div class="field"><label for="auth-profession">Profissão ou área de atuação</label><input id="auth-profession" name="profissao" placeholder="Ex.: manicure, confeiteiro, oficina..." required></div>` : ""}
+            ${signup ? `
+              <div class="auth-consents" aria-label="Confirmações dos documentos legais">
+                <div class="auth-consent">
+                  <input id="auth-terms-accepted" name="termsAccepted" type="checkbox" required data-legal-consent>
+                  <label for="auth-terms-accepted">Li e aceito os <a href="docs/TERMOS_DE_USO.md" target="_blank" rel="noopener noreferrer">Termos de Uso</a> do Gestor Fácil.</label>
+                </div>
+                <div class="auth-consent">
+                  <input id="auth-privacy-acknowledged" name="privacyAcknowledged" type="checkbox" required data-legal-consent>
+                  <label for="auth-privacy-acknowledged">Declaro que li e estou ciente da <a href="docs/POLITICA_DE_PRIVACIDADE.md" target="_blank" rel="noopener noreferrer">Política de Privacidade</a>.</label>
+                </div>
+              </div>` : ""}
             <button class="primary-button" type="submit">${signup ? "Criar minha conta" : "Entrar"} <span>→</span></button>
           </form>
           <p class="auth-switch">${signup ? "Já tem uma conta?" : "Ainda não tem uma conta?"} <button type="button" data-action="auth-switch">${signup ? "Fazer login" : "Criar conta"}</button></p>
         </div>
       </section>
     </div>`;
-  document.querySelector("#auth-form").addEventListener("submit", handleAuth);
+  const authForm = document.querySelector("#auth-form");
+  authForm.addEventListener("submit", handleAuth);
+  authForm.querySelectorAll("[data-legal-consent]").forEach((input) => {
+    input.addEventListener("invalid", (event) => {
+      event.preventDefault();
+      showAuthFormError("Para criar sua conta, confirme o aceite dos Termos de Uso e a ciência da Política de Privacidade.");
+    });
+    input.addEventListener("change", () => {
+      if ([...authForm.querySelectorAll("[data-legal-consent]")].every((checkbox) => checkbox.checked)) {
+        showAuthFormError("");
+      }
+    });
+  });
   document.querySelector('[data-action="auth-switch"]').addEventListener("click", () => renderAuth(signup ? "login" : "signup"));
+}
+
+function showAuthFormError(message) {
+  const errorBox = document.querySelector("#auth-form-error");
+  if (!errorBox) return;
+  errorBox.textContent = message;
+  errorBox.hidden = !message;
 }
 
 async function handleAuth(event) {
   event.preventDefault();
-  if (!supabaseClient) return renderAuth(event.currentTarget.dataset.mode, "Não foi possível carregar o serviço de autenticação. Verifique sua conexão e tente novamente.");
-  const form = new FormData(event.currentTarget);
+  const authForm = event.currentTarget;
+  const mode = authForm.dataset.mode;
+  const form = new FormData(authForm);
   const email = String(form.get("email") || "").trim().toLowerCase();
   const password = String(form.get("senha") || "");
-  const mode = event.currentTarget.dataset.mode;
-  if (mode === "signup" && password !== form.get("confirmacao")) return renderAuth(mode, "As senhas não coincidem.");
+  if (mode === "signup") {
+    const termsAccepted = authForm.elements.namedItem("termsAccepted").checked;
+    const privacyAcknowledged = authForm.elements.namedItem("privacyAcknowledged").checked;
+    if (!termsAccepted || !privacyAcknowledged) {
+      showAuthFormError("Para criar sua conta, confirme o aceite dos Termos de Uso e a ciência da Política de Privacidade.");
+      authForm.elements.namedItem(!termsAccepted ? "termsAccepted" : "privacyAcknowledged").focus();
+      return;
+    }
+    if (password !== form.get("confirmacao")) {
+      showAuthFormError("As senhas não coincidem.");
+      return;
+    }
+  }
+  if (!supabaseClient) {
+    showAuthFormError("Não foi possível carregar o serviço de autenticação. Verifique sua conexão e tente novamente.");
+    return;
+  }
+  showAuthFormError("");
   const submit = document.querySelector('#auth-form button[type="submit"]');
   if (submit) submit.disabled = true;
   try {
@@ -2217,7 +2264,8 @@ async function handleAuth(event) {
     activeView = "dashboard";
     render();
   } catch (error) {
-    renderAuth(mode, error?.message || "Não foi possível autenticar. Confira os dados e tente novamente.");
+    showAuthFormError(error?.message || "Não foi possível autenticar. Confira os dados e tente novamente.");
+    if (submit) submit.disabled = false;
   }
 }
 

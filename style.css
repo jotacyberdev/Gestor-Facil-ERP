@@ -228,6 +228,12 @@ h1 { margin-bottom: 5px; font: 700 27px Manrope, sans-serif; letter-spacing: 0; 
 .auth-box > p { margin: 0 0 24px; color: var(--muted); font-size: 12px; }
 .auth-box .field { margin-bottom: 13px; }
 .auth-box .primary-button { width: 100%; margin-top: 7px; }
+.auth-consents { display: grid; gap: 10px; margin: 5px 0 14px; }
+.auth-consent { display: grid; grid-template-columns: 18px minmax(0, 1fr); align-items: start; gap: 8px; color: #536159; font-size: 11px; line-height: 1.5; }
+.auth-consent input { width: 16px; height: 16px; margin: 1px 0 0; accent-color: var(--green); cursor: pointer; }
+.auth-consent label { cursor: pointer; }
+.auth-consent a { color: var(--green); font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
+.auth-consent a:focus-visible { outline: 3px solid #86b69b; outline-offset: 2px; border-radius: 2px; }
 .auth-switch { margin-top: 18px !important; text-align: center; }
 .auth-switch button { padding: 0; border: 0; background: transparent; color: var(--green); font-weight: 700; }
 .auth-error { margin: 0 0 12px; padding: 9px 10px; border-radius: 5px; background: var(--red-pale); color: #9e453d; font-size: 11px; }
