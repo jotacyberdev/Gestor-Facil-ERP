@@ -1,51 +1,137 @@
-<div align="center">
-  <img src="logo.jpeg" alt="Logo Gestor Fácil" width="96" style="border-radius: 20px;" />
-  <h1>Gestor Fácil ERP</h1>
-  <p><strong>Sistema de gestão empresarial (mini ERP) leve, responsivo e com sincronização em nuvem — desenvolvido em Vanilla JavaScript, HTML5, CSS3 e Supabase.</strong></p>
+# Gestor Fácil ERP
 
-  ![JavaScript](https://img.shields.io/badge/JavaScript-ES6%2B-F7DF1E?style=for-the-badge&logo=javascript&logoColor=black)
-  ![HTML5](https://img.shields.io/badge/HTML5-E34F26?style=for-the-badge&logo=html5&logoColor=white)
-  ![CSS3](https://img.shields.io/badge/CSS3-1572B6?style=for-the-badge&logo=css3&logoColor=white)
-  ![Supabase](https://img.shields.io/badge/Supabase-PostgreSQL%20%7C%20REST-3ECF8E?style=for-the-badge&logo=supabase&logoColor=white)
-  ![APIs](https://img.shields.io/badge/APIs-ViaCEP%20%7C%20BrasilAPI%20%7C%20WhatsApp-25D366?style=for-the-badge)
-</div>
+Aplicação web de gestão para autônomos, prestadores de serviço e pequenos negócios. O Gestor Fácil reúne informações operacionais em um único espaço no navegador e oferece autenticação de contas pelo Supabase.
 
----
+> **Estado do projeto:** algumas áreas são locais ou demonstrativas. A sincronização de backups na nuvem está desativada e os documentos fiscais gerados são prévias internas sem validade fiscal.
 
-## 📋 Sobre o Projeto
+## Objetivo
 
-O **Gestor Fácil** é um sistema de gestão empresarial voltado para autônomos, prestadores de serviço e pequenos comércios. A aplicação opera com **arquitetura híbrida de persistência**: armazenamento local imediato no navegador (`localStorage`), portabilidade offline via arquivo `.json` e sincronização em nuvem com banco de dados **PostgreSQL no Supabase** via API REST.
+Ajudar pequenos empreendedores a organizar clientes, vendas, serviços, estoque, valores a receber, agendamentos e informações financeiras. O projeto usa HTML, CSS e JavaScript, sem framework de interface ou etapa de compilação.
 
----
+## Funcionalidades disponíveis
 
-## ✨ Módulos e Funcionalidades
+- Painel com resumos operacionais e financeiros.
+- Cadastro e manutenção local de clientes.
+- Controle de produtos, quantidades e movimentações de estoque.
+- Registro de vendas e serviços, com integração local ao estoque e ao financeiro.
+- Caderneta de valores a receber e registro de pagamentos.
+- Organização de agendamentos.
+- Relatórios baseados nos dados cadastrados no navegador.
+- Perfil com foto e configurações fiscais locais.
+- Exportação do espaço da conta para arquivo JSON e restauração manual desse arquivo.
+- Abertura de mensagens pré-preenchidas no WhatsApp após ação do usuário.
 
-| Módulo | Recursos Implementados |
-| :--- | :--- |
-| **📊 Visão Geral (Dashboard)** | Indicadores financeiros em tempo real, resumo de vendas, pendências da caderneta e alertas rápidos da operação. |
-| **👥 CRM & Clientes** | Cadastro completo com máscara de CPF/telefone e **autopreenchimento de endereço via API ViaCEP**. |
-| **📦 Estoque** | Controle de produtos, unidades de medida, alertas de estoque mínimo e histórico de auditoria de movimentações. |
-| **🛒 Serviços & Vendas** | Registro integrado de vendas e serviços com cálculo automático de totais e baixa no estoque. |
-| **📒 Caderneta Digital** | Controle de vendas a prazo/fiado, registro de pagamentos parciais e **cobrança direta via WhatsApp** com saldo restante e vencimento. |
-| **📅 Agendamentos** | Agenda de atendimentos e serviços com **lembrete automático de confirmação via WhatsApp**. |
-| **🧾 Notas Fiscais** | Emissão de **NF-e (55)**, **NFC-e (65)** e **NFS-e** vinculada às vendas, com **consulta automática de CNPJ via BrasilAPI**, simulação de autorização **SEFAZ (Homologação)**, geração de **Chave de Acesso de 44 dígitos** (Módulo 11) e protocolo. |
-| **☁️ Nuvem, Backup & Perfil** | Sincronização de dados na nuvem com **Supabase (`PostgreSQL / JSONB`)**, exportação/restauração portátil em **`.json`** e personalização de perfil com foto. |
+## Tecnologias
 
----
+- HTML5, CSS3 e JavaScript puro (ES6+).
+- Supabase Auth pelo cliente JavaScript carregado via CDN.
+- `localStorage` do navegador para os dados de trabalho.
+- Google Fonts para tipografia.
+- Links `wa.me` para abrir o WhatsApp com mensagens preparadas pelo aplicativo.
 
-## 🛠️ Tecnologias e Integrações
+## Requisitos
 
-* **Front-end:** HTML5 semântico, CSS3 moderno (Grid, Flexbox, variáveis CSS e layout responsivo) e JavaScript puro (ES6+).
-* **Supabase (Banco de Dados na Nuvem):** Tabela `gestor_backups` em PostgreSQL com coluna `jsonb` e Row Level Security (RLS), consumida nativamente via `fetch` na API REST.
-* **ViaCEP API (`viacep.com.br`):** Consulta automática de logradouro, bairro, cidade e UF pelo CEP.
-* **BrasilAPI (`brasilapi.com.br`):** Preenchimento automático de Razão Social, Nome Fantasia e endereço fiscal a partir do CNPJ.
-* **WhatsApp Deep Links (`wa.me`):** Geração de mensagens dinâmicas para cobrança de clientes e confirmação de agendamentos.
-* **Persistência Híbrida:** `localStorage` para resposta instantânea offline + backup portátil em `.json` + sincronização na nuvem.
+- Navegador moderno com JavaScript e `localStorage` habilitados.
+- Python 3 para o servidor HTTP local indicado abaixo, ou outro servidor estático equivalente.
+- Conexão com a internet para carregar o Supabase JS, autenticar e obter as fontes externas.
 
----
+Não há `package.json`, instalação de dependências por npm ou comando de build neste projeto.
 
-## 🚀 Como Executar Localmente
+## Clonar e abrir o projeto
 
-1. **Clone o repositório:**
-   ```bash
-   git clone [https://github.com/jotacyberdev/Gestor-Facil-ERP.git](https://github.com/jotacyberdev/Gestor-Facil-ERP.git)
+Depois que o repositório estiver disponível no GitHub, substitua `URL_DO_REPOSITORIO` pelo endereço fornecido pelo GitHub:
+
+```bash
+git clone URL_DO_REPOSITORIO
+cd NOME_DA_PASTA_CLONADA
+```
+
+Abra a pasta clonada no Visual Studio Code (ou outro editor). Para abrir pelo terminal:
+
+```bash
+code .
+```
+
+O comando `code` depende da instalação e configuração do Visual Studio Code no `PATH`.
+
+## Executar com servidor HTTP local
+
+Na raiz do projeto, inicie um servidor estático:
+
+**Windows (PowerShell):**
+
+```powershell
+py -m http.server 8000
+```
+
+**macOS ou Linux:**
+
+```bash
+python3 -m http.server 8000
+```
+
+Abra `http://localhost:8000` no navegador. Para encerrar o servidor, pressione `Ctrl+C` no terminal.
+
+## Autenticação Supabase
+
+O cadastro e o login usam Supabase Auth com e-mail e senha. O cliente recupera a sessão existente ao carregar a aplicação. A URL do projeto e a chave publicável estão configuradas em `app.js`; a chave publicável é destinada ao uso no navegador e não substitui as políticas de segurança do banco. **Nunca coloque uma chave `service_role` ou outro segredo no frontend.**
+
+Antes de usar ou publicar o aplicativo, confirme que a configuração aponta para o projeto Supabase pretendido e que as URLs do site e de redirecionamento estão autorizadas nas configurações de Auth desse projeto. Este repositório não configura automaticamente projetos Supabase.
+
+O formulário apresenta confirmações independentes dos Termos de Uso e da Política de Privacidade. O registro definitivo dos eventos depende da configuração do banco. A migration de trigger exige metadados de aceite com versões vigentes, mas o cadastro atual envia apenas nome e profissão; portanto, essa integração precisa ser alinhada e validada antes de depender do trigger para aceitar novos cadastros.
+
+## Armazenamento e backups JSON
+
+Os dados de trabalho são armazenados no `localStorage` do navegador, em um espaço associado ao UUID da conta autenticada. Isso não sincroniza dados entre dispositivos e não é um backup remoto. O conteúdo local pode ser perdido se os dados do navegador forem removidos e não é criptografado pelo aplicativo.
+
+Em **Configurações**, a pessoa usuária pode exportar um arquivo JSON e restaurar manualmente um arquivo exportado. O arquivo pode conter informações pessoais, comerciais, financeiras, fiscais e de clientes; mantenha-o em local protegido e revise-o antes de compartilhar. A restauração é feita após confirmação e escreve no espaço local da conta autenticada.
+
+Dados antigos guardados em versões anteriores do navegador podem não ser transferidos automaticamente para o espaço atual da conta. Faça uma exportação e confira os dados antes de limpar o armazenamento do navegador.
+
+## Estado atual e limitações
+
+| Área | Estado nesta versão |
+| --- | --- |
+| Autenticação | Cadastro, login, sessão e logout via Supabase Auth. |
+| Dados de trabalho | Armazenamento local no navegador, por conta e dispositivo. |
+| Exportação e restauração | Arquivo JSON manual. Os arquivos exportados ficam sob responsabilidade de quem os baixa. |
+| Backup na nuvem | **Desativado**; os controles da interface permanecem indisponíveis. |
+| WhatsApp | Abre uma mensagem pré-preenchida após ação do usuário; não envia mensagens automaticamente. |
+| Documentos fiscais | Pré-visualizações e simulações internas, sem transmissão à SEFAZ ou Prefeitura e sem validade fiscal. |
+| Consulta ViaCEP/BrasilAPI | Não identificada como implementada no código atual. |
+| Analytics e publicidade | Não identificados nos arquivos atuais. |
+
+A aplicação não oferece sincronização de dados entre dispositivos, serviço de recuperação de backups ou emissão/transmissão fiscal real. A presença de uma chave publicável no frontend não certifica a segurança do projeto: as permissões e políticas do Supabase precisam ser configuradas e verificadas separadamente. Este README não declara conformidade jurídica nem certificação de segurança.
+
+Há um harness manual em `tests/rls-isolation/` para testar políticas da tabela de backups. Use-o somente no ambiente de teste aprovado: operações de escrita exigem confirmação, podem criar registros persistentes e não são removidas automaticamente.
+
+## Migrations Supabase
+
+Os arquivos em `supabase/migrations/` definem tabelas de versões de documentos legais e eventos de aceite; uma migration adicional cria um trigger para validar metadados no cadastro. As migrations não são executadas pelo servidor estático ou pela Vercel. Revise-as e aplique-as manualmente no ambiente apropriado, depois de preparar versões documentais válidas e alinhar o cadastro aos metadados esperados pelo trigger. Não use este repositório para presumir o estado de um banco remoto.
+
+## Hospedagem na Vercel
+
+O projeto pode ser hospedado como site estático:
+
+1. Envie o repositório ao GitHub somente depois de revisar os arquivos e documentos que serão públicos.
+2. Importe o repositório na Vercel.
+3. Selecione a pasta raiz como diretório do projeto e mantenha os comandos de build e diretório de saída vazios, pois não há etapa de compilação.
+4. Após o deploy, configure e confirme as URLs permitidas no Supabase Auth para o endereço publicado.
+5. Verifique cadastro, confirmação de e-mail, login e acesso aos documentos legais no domínio publicado.
+
+Como os valores públicos do cliente Supabase estão atualmente definidos em `app.js`, variáveis de ambiente cadastradas na Vercel não os substituem automaticamente. Confirme o projeto configurado no código antes do deploy e mantenha qualquer chave privada fora do repositório e do navegador.
+
+## Estrutura principal
+
+```text
+.
+├── app.js
+├── index.html
+├── style.css
+├── logo.jpeg
+├── docs/
+├── supabase/migrations/
+└── tests/rls-isolation/
+```
+
+Os documentos legais em `docs/` ainda contêm informações pendentes e estão marcados como rascunhos. Não os trate como documentos aprovados ou vigentes até completar as informações e realizar a revisão necessária.
