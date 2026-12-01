@@ -1,0 +1,40 @@
+# Segredos e configuração local
+.env
+.env.*
+!.env.example
+
+# Credenciais e certificados privados
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Backups do projeto e arquivos temporários
+*.bak
+*.backup
+*.tmp
+*.temp
+*.log
+
+# Backups exportados e dados locais de usuários
+gestor-facil-backup-*.json
+backup-*.json
+
+# Configurações pessoais de editores
+.vscode/
+.idea/
+*.code-workspace
+
+# Arquivos do sistema operacional
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Dependências e artefatos de build/teste
+node_modules/
+dist/
+coverage/
+.vercel/
+
+# Arquivos temporários locais do Supabase CLI
+supabase/.temp/
