@@ -176,6 +176,9 @@ const TABLES = {
 
 let state = readStore();
 let authSession = null;
+let activeWorkspaceUserId = null;
+let activeWorkspace = null;
+let activeWorkspaceSnapshot = null;
 const supabaseClient = window.supabase?.createClient(
   "https://pmjgndhaqghchzqvzxsr.supabase.co",
   "sb_publishable_8J4eRBN3piYfSZkdTZD45g_SqFwtSWO"
@@ -239,28 +242,86 @@ function ensureUserSchema(user) {
 
 function currentUser() {
   if (!authSession?.user) return null;
+  const userId = authSession.user.id;
   const profile = authSession.user.user_metadata || {};
-  const workspaceKey = `gestor-facil-auth-user:${authSession.user.id}`;
-  let workspace = {};
-  try {
-    workspace = JSON.parse(localStorage.getItem(workspaceKey) || "{}");
-  } catch {
-    workspace = {};
+  if (activeWorkspaceUserId !== userId || !activeWorkspace) {
+    const workspaceKey = `gestor-facil-auth-user:${userId}`;
+    let workspace = {};
+    try {
+      workspace = JSON.parse(localStorage.getItem(workspaceKey) || "{}");
+    } catch {
+      workspace = {};
+    }
+    activeWorkspace = ensureUserSchema({
+      ...workspace,
+      email: authSession.user.email || "",
+      nome: profile.nome || workspace.nome || authSession.user.email || "",
+      profissao: profile.profissao || workspace.profissao || ""
+    });
+    activeWorkspaceUserId = userId;
+    activeWorkspaceSnapshot = serializeWorkspace(activeWorkspace);
   }
-  return ensureUserSchema({
-    ...workspace,
-    email: authSession.user.email || "",
-    nome: profile.nome || workspace.nome || authSession.user.email || "",
-    profissao: profile.profissao || workspace.profissao || ""
-  });
+  activeWorkspace.email = authSession.user.email || "";
+  activeWorkspace.nome = profile.nome || activeWorkspace.nome || authSession.user.email || "";
+  activeWorkspace.profissao = profile.profissao || activeWorkspace.profissao || "";
+  return ensureUserSchema(activeWorkspace);
+}
+
+function serializeWorkspace(user) {
+  const { passwordHash, salt, ...workspace } = user;
+  return JSON.stringify(workspace);
 }
 
 function persistUser() {
-  if (!authSession?.user) return;
+  if (!authSession?.user) return false;
   const user = currentUser();
-  if (!user) return;
-  const { passwordHash, salt, ...workspace } = user;
-  localStorage.setItem(`gestor-facil-auth-user:${authSession.user.id}`, JSON.stringify(workspace));
+  if (!user) return false;
+  const userId = authSession.user.id;
+  const workspaceKey = `gestor-facil-auth-user:${userId}`;
+  try {
+    const serialized = serializeWorkspace(user);
+    localStorage.setItem(workspaceKey, serialized);
+    activeWorkspaceSnapshot = serialized;
+    return true;
+  } catch {
+    if (activeWorkspaceUserId === userId && activeWorkspaceSnapshot) {
+      try {
+        activeWorkspace = ensureUserSchema(JSON.parse(activeWorkspaceSnapshot));
+      } catch {
+        activeWorkspace = null;
+        activeWorkspaceUserId = null;
+        activeWorkspaceSnapshot = null;
+      }
+    }
+    toast("Não foi possível salvar neste dispositivo. Verifique o espaço disponível e as permissões do navegador; os dados anteriores foram preservados.");
+    return false;
+  }
+}
+
+function restoreCurrentWorkspaceSnapshot(snapshot, userId = authSession?.user?.id) {
+  if (!snapshot || !userId) return false;
+  try {
+    activeWorkspace = ensureUserSchema(JSON.parse(snapshot));
+    activeWorkspaceUserId = userId;
+    activeWorkspaceSnapshot = snapshot;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function replaceCurrentUser(user) {
+  if (!authSession?.user || !user) return false;
+  const userId = authSession.user.id;
+  const profile = authSession.user.user_metadata || {};
+  activeWorkspaceUserId = userId;
+  activeWorkspace = ensureUserSchema({
+    ...user,
+    email: authSession.user.email || "",
+    nome: profile.nome || user.nome || authSession.user.email || "",
+    profissao: profile.profissao || user.profissao || ""
+  });
+  return persistUser();
 }
 
 function records(key) {
@@ -425,6 +486,89 @@ function formatCEP(val) {
   return `${d.slice(0, 5)}-${d.slice(5)}`;
 }
 
+const externalLookupVersions = new WeakMap();
+
+function nextExternalLookupVersion(source) {
+  const next = (externalLookupVersions.get(source) || 0) + 1;
+  externalLookupVersions.set(source, next);
+  return next;
+}
+
+function lookupIsCurrent(source, version, expectedDigits) {
+  return source?.isConnected !== false
+    && onlyDigits(source?.value) === expectedDigits
+    && externalLookupVersions.get(source) === version;
+}
+
+function fillUnchangedField(field, previousValue, nextValue, formatter = value => value) {
+  if (!field || field.isConnected === false || field.value !== previousValue || nextValue == null || nextValue === "") return;
+  field.value = formatter(String(nextValue));
+}
+
+async function buscarEnderecoPorCEP(cepValue, fields) {
+  const source = fields?.source;
+  const cep = onlyDigits(cepValue);
+  if (!source || cep.length !== 8 || onlyDigits(source.value) !== cep) return;
+  const version = nextExternalLookupVersion(source);
+  const targets = [fields.rua, fields.bairro, fields.cidade, fields.estado];
+  const previousValues = targets.map(field => field?.value ?? "");
+
+  try {
+    const response = await fetch(`https://viacep.com.br/ws/${cep}/json/`);
+    if (!response.ok) throw new Error("CEP_LOOKUP_FAILED");
+    const address = await response.json();
+    if (!lookupIsCurrent(source, version, cep)) return;
+    if (!address || address.erro) {
+      toast("CEP não encontrado. Confira o número ou preencha o endereço manualmente.");
+      return;
+    }
+    fillUnchangedField(fields.rua, previousValues[0], address.logradouro);
+    fillUnchangedField(fields.bairro, previousValues[1], address.bairro);
+    fillUnchangedField(fields.cidade, previousValues[2], address.localidade);
+    fillUnchangedField(fields.estado, previousValues[3], address.uf);
+  } catch {
+    if (lookupIsCurrent(source, version, cep)) toast("Não foi possível consultar o CEP. Preencha o endereço manualmente.");
+  }
+}
+
+async function buscarDadosPorCNPJ(cnpjValue, form, source) {
+  const cnpj = onlyDigits(cnpjValue);
+  if (!source || cnpj.length !== 14 || onlyDigits(source.value) !== cnpj) return;
+  const version = nextExternalLookupVersion(source);
+  const fields = {
+    razaoSocial: form?.querySelector("#fc-razao"),
+    nomeFantasia: form?.querySelector("#fc-fantasia"),
+    cep: form?.querySelector("#fc-cep"),
+    estado: form?.querySelector("#fc-estado"),
+    cidade: form?.querySelector("#fc-cidade"),
+    bairro: form?.querySelector("#fc-bairro"),
+    rua: form?.querySelector("#fc-rua"),
+    numero: form?.querySelector("#fc-numero")
+  };
+  const previousValues = Object.fromEntries(Object.entries(fields).map(([key, field]) => [key, field?.value ?? ""]));
+
+  try {
+    const response = await fetch(`https://brasilapi.com.br/api/cnpj/v1/${cnpj}`);
+    if (!response.ok) throw new Error("CNPJ_LOOKUP_FAILED");
+    const company = await response.json();
+    if (!lookupIsCurrent(source, version, cnpj)) return;
+    if (!company || !company.razao_social) {
+      toast("Não foi possível localizar esse CNPJ. Confira o número ou preencha os dados fiscais manualmente.");
+      return;
+    }
+    fillUnchangedField(fields.razaoSocial, previousValues.razaoSocial, company.razao_social);
+    fillUnchangedField(fields.nomeFantasia, previousValues.nomeFantasia, company.nome_fantasia);
+    fillUnchangedField(fields.cep, previousValues.cep, company.cep, formatCEP);
+    fillUnchangedField(fields.estado, previousValues.estado, company.uf);
+    fillUnchangedField(fields.cidade, previousValues.cidade, company.municipio);
+    fillUnchangedField(fields.bairro, previousValues.bairro, company.bairro);
+    fillUnchangedField(fields.rua, previousValues.rua, company.logradouro);
+    fillUnchangedField(fields.numero, previousValues.numero, company.numero);
+  } catch {
+    if (lookupIsCurrent(source, version, cnpj)) toast("Não foi possível consultar o CNPJ. Preencha os dados fiscais manualmente.");
+  }
+}
+
 function formatQuantity(qty, unit) {
   const num = Number(qty || 0);
   const formatted = DECIMAL_UNITS.has(unit)
@@ -445,8 +589,11 @@ function formatClientAddress(client) {
 
 function renderUserAvatar(user, large = false) {
   const cls = large ? "avatar-lg" : "avatar";
-  if (user?.fotoPerfil) {
-    return `<div class="${cls}"><img src="${safe(user.fotoPerfil)}" alt="Foto de perfil de ${safe(user.nome)}"></div>`;
+  const photo = typeof user?.fotoPerfil === "string" && /^data:image\/jpeg;base64,[a-z0-9+/]+=*$/i.test(user.fotoPerfil)
+    ? user.fotoPerfil
+    : "";
+  if (photo) {
+    return `<div class="${cls}"><img src="${safe(photo)}" alt="Foto de perfil de ${safe(user.nome)}"></div>`;
   }
   const initial = safe(user?.nome?.[0]?.toUpperCase() || "G");
   return `<div class="${cls}">${initial}</div>`;
@@ -545,6 +692,7 @@ function getCadernetaMetrics() {
   let overdueReceivable = 0;
   let openCount = 0;
   records("caderneta").forEach(item => {
+    if (item.canceladaNaOrigem) return;
     const rest = Math.max(0, Number(item.valor || 0) - Number(item.pago || 0));
     if (rest > 0) {
       totalReceivable += rest;
@@ -557,13 +705,111 @@ function getCadernetaMetrics() {
   return { totalReceivable, overdueReceivable, openCount };
 }
 
+function isLinkedFinanceRecord(item) {
+  const origin = String(item?.origem || "");
+  return origin.startsWith("venda:") || origin.startsWith("caderneta:") || origin.startsWith("caderneta-venda:");
+}
+
+function isFinanceAdjustmentRecord(item) {
+  return item?.ajusteFinanceiro?.registro === true;
+}
+
+function financeAdjustmentEvents(item) {
+  return Array.isArray(item?.ajustesFinanceiros) ? item.ajustesFinanceiros : [];
+}
+
+function hasFinanceVoidAdjustment(item) {
+  return financeAdjustmentEvents(item).some(event => ["estorno", "correcao_valor"].includes(event.tipo));
+}
+
+function isExcludedFromFinanceTotals(item) {
+  return item?.origemFinanceiraCancelada === true
+    || item?.ajusteFinanceiro?.excluirDosTotais === true
+    || hasFinanceVoidAdjustment(item);
+}
+
+function financeAdjustmentLabel(item) {
+  if (item?.origemFinanceiraCancelada) return "Origem cancelada";
+  if (isFinanceAdjustmentRecord(item)) {
+    return item.ajusteFinanceiro.tipo === "estorno" ? "Estorno" : "Valor corrigido";
+  }
+  const events = financeAdjustmentEvents(item);
+  if (events.some(event => event.tipo === "estorno")) return "Estornado";
+  if (events.some(event => event.tipo === "correcao_valor")) return "Valor corrigido";
+  if (events.length) return "Dados corrigidos";
+  return "";
+}
+
+function hasFinanceAdjustmentHistory(item) {
+  return isFinanceAdjustmentRecord(item) || financeAdjustmentEvents(item).length > 0 || item?.origemFinanceiraCancelada === true;
+}
+
+function financeSourceWarning(item) {
+  const origin = String(item?.origem || "");
+  if (origin.startsWith("venda:")) {
+    return "Este ajuste afeta somente o Financeiro. A venda e o estoque não serão alterados; se a operação original estiver incorreta, corrija também em Serviços e vendas.";
+  }
+  if (origin.startsWith("caderneta-venda:") || origin.startsWith("caderneta:")) {
+    return "Este ajuste afeta somente o Financeiro. O recebimento e o saldo da Caderneta não serão alterados; se a operação original estiver incorreta, corrija também na Caderneta ou na venda de origem.";
+  }
+  return "Este ajuste afeta somente o lançamento financeiro e não altera outros módulos.";
+}
+
+function removeFinanceEntriesForSale(saleId, sourceAction) {
+  const user = currentUser();
+  if (!user) return;
+  const saleOrigin = `venda:${saleId}`;
+  const cadernetaOrigin = `caderneta-venda:${saleId}`;
+  const retained = [];
+  const now = new Date().toISOString();
+
+  for (const item of records("financeiro")) {
+    const origin = String(item.origem || "");
+    const belongsToSale = origin === saleOrigin || origin.startsWith(`${cadernetaOrigin}:`);
+    if (!belongsToSale) {
+      retained.push(item);
+      continue;
+    }
+    if (isFinanceAdjustmentRecord(item)) {
+      item.ajusteFinanceiro.excluirDosTotais = true;
+      retained.push(item);
+      continue;
+    }
+    item.origemFinanceiraCancelada = true;
+    item.ajustesFinanceiros = financeAdjustmentEvents(item);
+    if (!item.ajustesFinanceiros.some(event => event.tipo === "cancelamento_origem")) {
+      item.ajustesFinanceiros.push({
+        grupoId: crypto.randomUUID(),
+        tipo: "cancelamento_origem",
+        motivo: `Venda ${sourceAction} no módulo Serviços e vendas.`,
+        criadoEm: now,
+        alteracoes: []
+      });
+    }
+    retained.push(item);
+  }
+  user.financeiro = retained;
+}
+
+function closeCadernetaEntriesForSale(saleId, sourceAction) {
+  const now = new Date().toISOString();
+  records("caderneta").forEach(item => {
+    if (item.origemVendaId !== saleId || item.canceladaNaOrigem) return;
+    item.canceladaNaOrigem = true;
+    item.canceladaNaOrigemEm = now;
+    item.canceladaNaOrigemMotivo = `Venda ${sourceAction} no módulo Serviços e vendas.`;
+  });
+}
+
 function financeTotals(items = records("financeiro")) {
-  const paid = items.filter(item => item.status === "Pago");
-  const income = paid.filter(item => item.tipo === "Receita").reduce((sum, item) => sum + Number(item.valor || 0), 0);
-  const expense = paid.filter(item => item.tipo === "Despesa").reduce((sum, item) => sum + Number(item.valor || 0), 0);
-  const pendingFinance = items
+  const effectiveItems = items.filter(item => !isExcludedFromFinanceTotals(item));
+  const paid = effectiveItems.filter(item => item.status === "Pago");
+  const centsTotal = list => list.reduce((sum, item) => sum + Math.round(Number(item.valor || 0) * 100), 0) / 100;
+  const income = centsTotal(paid.filter(item => item.tipo === "Receita"));
+  const expense = centsTotal(paid.filter(item => item.tipo === "Despesa"));
+  const pendingFinance = centsTotal(effectiveItems
     .filter(item => item.tipo === "Receita" && item.status === "Pendente" && !String(item.origem || "").startsWith("venda:"))
-    .reduce((sum, item) => sum + Number(item.valor || 0), 0);
+  );
   return { income, expense, result: income - expense, pendingFinance };
 }
 
@@ -677,7 +923,7 @@ function renderChart() {
 }
 
 function statusClass(status = "") {
-  return String(status).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replaceAll(" ", "-");
+  return String(status).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replaceAll(" ", "-").replace(/[^a-z0-9-]/g, "");
 }
 
 /* ===================== MÓDULOS DE TABELA GENÉRICOS ===================== */
@@ -714,21 +960,24 @@ function renderTableRow(key, item, columns) {
   ].join(" ").toLowerCase());
 
   const cells = columns.map(([field]) => `<td>${renderCell(key, field, item)}</td>`).join("");
-  return `<tr data-search="${searchBlob}" data-status="${safe(computedStatus)}">
+  const adjustmentClass = key === "financeiro" && financeAdjustmentLabel(item) ? "finance-adjustment-row" : "";
+  return `<tr class="${adjustmentClass}" data-search="${searchBlob}" data-status="${safe(computedStatus)}">
     ${cells}
     <td>
     <div class="row-actions">
-        ${key === "caderneta" && Number(item.valor) > Number(item.pago) ? `<button class="tiny-button" data-action="whats:caderneta:${item.id}" title="Cobrar via WhatsApp">WhatsApp</button>` : ""}
-        ${key === "agendamentos" && item.status !== "Cancelado" && item.status !== "Concluído" ? `<button class="tiny-button" data-action="whats:agendamentos:${item.id}" title="Lembrar via WhatsApp">WhatsApp</button>` : ""}
-        ${key === "caderneta" && Number(item.valor) > Number(item.pago) ? `<button class="tiny-button" data-action="pay:${item.id}">Receber</button>` : ""}
-        <button class="tiny-button" data-action="edit:${key}:${item.id}">Editar</button>
-        <button class="tiny-button danger" data-action="delete:${key}:${item.id}">Excluir</button>
+        ${key === "financeiro" && hasFinanceAdjustmentHistory(item) ? `<button class="tiny-button" data-action="finance-history:${safe(item.id)}">Histórico</button>` : ""}
+        ${key === "caderneta" && !item.canceladaNaOrigem && Number(item.valor) > Number(item.pago) ? `<button class="tiny-button" data-action="whats:caderneta:${safe(item.id)}" title="Cobrar via WhatsApp">WhatsApp</button>` : ""}
+        ${key === "agendamentos" && item.status !== "Cancelado" && item.status !== "Concluído" ? `<button class="tiny-button" data-action="whats:agendamentos:${safe(item.id)}" title="Lembrar via WhatsApp">WhatsApp</button>` : ""}
+        ${key === "caderneta" && !item.canceladaNaOrigem && Number(item.valor) > Number(item.pago) ? `<button class="tiny-button" data-action="pay:${safe(item.id)}">Receber</button>` : ""}
+        <button class="tiny-button" data-action="edit:${key}:${safe(item.id)}">Editar</button>
+        <button class="tiny-button danger" data-action="delete:${key}:${safe(item.id)}">Excluir</button>
       </div>
     </td>
   </tr>`;
 }
 
 function computeCadernetaStatus(item) {
+  if (item.canceladaNaOrigem) return "Cancelado";
   const total = Number(item.valor || 0);
   const paid = Number(item.pago || 0);
   if (paid >= total && total > 0) return "Pago";
@@ -760,11 +1009,232 @@ function renderCell(key, field, item) {
   if (field === "data" || field === "vencimento") return shortDate(item[field]);
   if (field === "status") {
     const st = key === "caderneta" ? computeCadernetaStatus(item) : item.status;
+    if (key === "financeiro") {
+      const adjustmentLabel = financeAdjustmentLabel(item);
+      if (adjustmentLabel) {
+        const adjustmentClass = adjustmentLabel === "Estorno" || adjustmentLabel === "Estornado" || adjustmentLabel === "Origem cancelada"
+          ? "finance-adjustment-status is-reversal"
+          : "finance-adjustment-status is-correction";
+        return `<span class="status ${adjustmentClass}">${safe(adjustmentLabel)}</span>`;
+      }
+    }
     return `<span class="status ${statusClass(st)}">${safe(st)}</span>`;
   }
   if (field === "tipo") return `<span class="${item.tipo === "Receita" ? "positive" : "negative"}">${safe(item.tipo)}</span>`;
+  if (field === "descricao" && key === "financeiro") {
+    const adjustmentLabel = financeAdjustmentLabel(item);
+    const badgeClass = adjustmentLabel === "Estorno" || adjustmentLabel === "Estornado" || adjustmentLabel === "Origem cancelada"
+      ? "finance-adjustment-badge is-reversal"
+      : "finance-adjustment-badge is-correction";
+    return `<strong>${safe(item[field] || "—")}</strong>${adjustmentLabel ? `<span class="${badgeClass}">${safe(adjustmentLabel)}</span>` : ""}`;
+  }
   if (field === "descricao" || field === "nome" || field === "cliente") return `<strong>${safe(item[field] || "—")}</strong>`;
   return safe(item[field] || "—");
+}
+
+function financeDraftChanges(original, draft) {
+  const changes = [];
+  for (const field of ["valor", "descricao", "categoria"]) {
+    const before = field === "valor" ? Number(original[field] || 0) : String(original[field] || "");
+    const after = field === "valor" ? Number(draft[field] || 0) : String(draft[field] || "");
+    if (before !== after) changes.push({ campo: field, anterior: before, novo: after });
+  }
+  return changes;
+}
+
+function financeAdjustmentTypeLabel(type) {
+  if (type === "estorno") return "Estorno";
+  if (type === "correcao_valor") return "Correção de valor";
+  if (type === "correcao_dados") return "Correção de descrição/categoria";
+  if (type === "cancelamento_origem") return "Cancelamento na origem";
+  return "Ajuste financeiro";
+}
+
+function openFinanceAdjustmentDialog(originalId, mode, draft = null) {
+  const original = records("financeiro").find(item => item.id === originalId);
+  if (!original || !isLinkedFinanceRecord(original) || isFinanceAdjustmentRecord(original)) {
+    return toast("Não foi possível localizar o lançamento vinculado para ajuste.");
+  }
+  if (hasFinanceVoidAdjustment(original) || original.origemFinanceiraCancelada) {
+    return toast("Este lançamento já foi estornado ou corrigido. Faça novas correções no módulo de origem.");
+  }
+
+  const sub = document.querySelector("#sub-dialog");
+  const isReversal = mode === "estorno";
+  const changes = isReversal ? [] : financeDraftChanges(original, draft || {});
+  const isValueCorrection = !isReversal && changes.some(change => change.campo === "valor");
+  if (!isReversal && changes.length === 0) return toast("Nenhuma alteração financeira foi identificada.");
+
+  const title = isReversal ? "Estornar lançamento vinculado" : isValueCorrection ? "Corrigir valor vinculado" : "Corrigir dados do lançamento";
+  const summary = isReversal
+    ? `Será preservado o lançamento original de ${money(original.valor)} e criado um estorno de ${money(original.valor)} como ${original.tipo === "Receita" ? "Despesa" : "Receita"}.`
+    : isValueCorrection
+      ? `O original de ${money(original.valor)} será preservado. Será criado um estorno e um novo lançamento no valor de ${money(draft.valor)}.`
+      : `A descrição e/ou categoria serão atualizadas com histórico dos valores anteriores e novos.`;
+  const changesMarkup = changes.map(change => {
+    const before = change.campo === "valor" ? money(change.anterior) : safe(change.anterior || "—");
+    const after = change.campo === "valor" ? money(change.novo) : safe(change.novo || "—");
+    const label = change.campo === "valor" ? "Valor" : change.campo === "descricao" ? "Descrição" : "Categoria";
+    return `<li><strong>${label}:</strong> ${before} → ${after}</li>`;
+  }).join("");
+
+  sub.innerHTML = `
+    <div class="dialog-head">
+      <div>
+        <p class="eyebrow">Histórico financeiro</p>
+        <h2>${title}</h2>
+        <p>${safe(original.descricao || "Lançamento sem descrição")}</p>
+      </div>
+      <button class="icon-button" type="button" data-finance-adjust-close aria-label="Fechar">×</button>
+    </div>
+    <form class="dialog-form" id="finance-adjustment-form" novalidate>
+      <div class="note-box"><strong>O que será registrado</strong><p>${summary}</p>${changesMarkup ? `<ul class="finance-adjustment-changes">${changesMarkup}</ul>` : ""}</div>
+      <div class="note-box finance-adjustment-warning"><strong>Integração com a origem</strong><p>${safe(financeSourceWarning(original))}</p></div>
+      <div class="field">
+        <label for="finance-adjustment-reason">Motivo obrigatório</label>
+        <textarea id="finance-adjustment-reason" name="reason" maxlength="500" required></textarea>
+      </div>
+      <div id="finance-adjustment-error" class="field-error" role="alert" aria-live="polite"></div>
+      <div class="dialog-actions">
+        <button class="secondary-button" type="button" data-finance-adjust-close>Cancelar</button>
+        <button class="primary-button" type="submit">Confirmar ${isReversal ? "estorno" : "correção"}</button>
+      </div>
+    </form>`;
+
+  sub.querySelectorAll("[data-finance-adjust-close]").forEach(button => button.addEventListener("click", () => sub.close()));
+  sub.querySelector("#finance-adjustment-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const error = form.querySelector("#finance-adjustment-error");
+    const reason = String(new FormData(form).get("reason") || "").trim();
+    error.textContent = "";
+    if (!reason) {
+      error.textContent = "Informe o motivo para continuar.";
+      form.querySelector("#finance-adjustment-reason").focus();
+      return;
+    }
+    if (reason.length > 500) {
+      error.textContent = "O motivo deve ter no máximo 500 caracteres.";
+      return;
+    }
+
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    const latest = records("financeiro").find(item => item.id === originalId);
+    if (!latest || !isLinkedFinanceRecord(latest) || isFinanceAdjustmentRecord(latest) || hasFinanceVoidAdjustment(latest) || latest.origemFinanceiraCancelada) {
+      button.disabled = false;
+      error.textContent = "O lançamento já foi alterado em outra operação. Feche esta janela e atualize a tela.";
+      return;
+    }
+
+    const groupId = crypto.randomUUID();
+    const createdAt = new Date().toISOString();
+    const eventRecord = {
+      grupoId: groupId,
+      tipo: isReversal ? "estorno" : isValueCorrection ? "correcao_valor" : "correcao_dados",
+      motivo: reason,
+      criadoEm: createdAt,
+      alteracoes: isReversal ? [] : financeDraftChanges(latest, draft || {})
+    };
+    latest.ajustesFinanceiros = financeAdjustmentEvents(latest);
+
+    if (isReversal || isValueCorrection) {
+      const reversalId = crypto.randomUUID();
+      eventRecord.estornoId = reversalId;
+      let replacement = null;
+      if (isValueCorrection) {
+        replacement = {
+          id: crypto.randomUUID(),
+          origem: latest.origem,
+          descricao: String(draft.descricao || latest.descricao || ""),
+          categoria: String(draft.categoria || latest.categoria || ""),
+          data: latest.data,
+          tipo: latest.tipo,
+          status: latest.status,
+          valor: Number(draft.valor),
+          ajusteFinanceiro: {
+            registro: true,
+            tipo: "substituicao",
+            registroOriginalId: latest.id,
+            grupoId: groupId,
+            motivo: reason,
+            criadoEm: createdAt,
+            excluirDosTotais: false
+          }
+        };
+        eventRecord.substituicaoId = replacement.id;
+      }
+      const reversal = {
+        id: reversalId,
+        origem: latest.origem,
+        descricao: `Estorno: ${latest.descricao || "Lançamento financeiro"}`,
+        categoria: latest.categoria,
+        data: latest.data,
+        tipo: latest.tipo === "Receita" ? "Despesa" : "Receita",
+        status: latest.status,
+        valor: Number(latest.valor),
+        ajusteFinanceiro: {
+          registro: true,
+          tipo: "estorno",
+          registroOriginalId: latest.id,
+          grupoId: groupId,
+          motivo: reason,
+          criadoEm: createdAt,
+          excluirDosTotais: true
+        }
+      };
+      latest.ajustesFinanceiros.push(eventRecord);
+      records("financeiro").push(reversal);
+      if (replacement) records("financeiro").push(replacement);
+    } else {
+      const allowedChanges = eventRecord.alteracoes.filter(change => ["descricao", "categoria"].includes(change.campo));
+      if (!allowedChanges.length) {
+        button.disabled = false;
+        error.textContent = "Não há correções de descrição ou categoria para registrar.";
+        return;
+      }
+      eventRecord.alteracoes = allowedChanges;
+      latest.ajustesFinanceiros.push(eventRecord);
+      for (const change of allowedChanges) latest[change.campo] = change.novo;
+    }
+
+    if (!persistUser()) {
+      button.disabled = false;
+      return;
+    }
+    sub.close();
+    const recordDialog = document.querySelector("#record-dialog");
+    if (recordDialog.open) recordDialog.close();
+    editingId = null;
+    toast(isReversal ? "Estorno registrado; o original foi preservado." : isValueCorrection ? "Correção registrada com histórico." : "Descrição/categoria corrigida com histórico.");
+    render();
+  });
+  sub.showModal();
+}
+
+function showFinanceAdjustmentHistory(recordId) {
+  const finance = records("financeiro");
+  const selected = finance.find(item => item.id === recordId);
+  if (!selected || !hasFinanceAdjustmentHistory(selected)) return toast("Não há histórico de ajustes para este lançamento.");
+  const originalId = isFinanceAdjustmentRecord(selected) ? selected.ajusteFinanceiro.registroOriginalId : selected.id;
+  const original = finance.find(item => item.id === originalId);
+  if (!original) return toast("O lançamento original não está disponível neste espaço local.");
+  const events = financeAdjustmentEvents(original).slice().sort((a, b) => String(a.criadoEm).localeCompare(String(b.criadoEm)));
+  const historyMarkup = events.map(event => {
+    const changes = (event.alteracoes || []).map(change => {
+      const label = change.campo === "valor" ? "Valor" : change.campo === "descricao" ? "Descrição" : "Categoria";
+      const before = change.campo === "valor" ? money(change.anterior) : safe(change.anterior || "—");
+      const after = change.campo === "valor" ? money(change.novo) : safe(change.novo || "—");
+      return `<li><strong>${label}:</strong> ${before} → ${after}</li>`;
+    }).join("");
+    const date = new Date(event.criadoEm);
+    const dateLabel = Number.isNaN(date.getTime()) ? safe(event.criadoEm || "Data indisponível") : safe(date.toLocaleString("pt-BR"));
+    return `<article class="finance-history-event"><div class="finance-history-event-head"><strong>${safe(financeAdjustmentTypeLabel(event.tipo))}</strong><time>${dateLabel}</time></div><p><strong>Motivo:</strong> ${safe(event.motivo || "Não informado")}</p>${changes ? `<ul class="finance-adjustment-changes">${changes}</ul>` : ""}${event.estornoId ? `<p class="muted">Estorno relacionado: ${safe(event.estornoId)}</p>` : ""}${event.substituicaoId ? `<p class="muted">Novo lançamento relacionado: ${safe(event.substituicaoId)}</p>` : ""}</article>`;
+  }).join("");
+  const sub = document.querySelector("#sub-dialog");
+  sub.innerHTML = `<div class="dialog-head"><div><p class="eyebrow">Auditoria do Financeiro</p><h2>Histórico de ajustes</h2><p>${safe(original.descricao || "Lançamento sem descrição")}</p></div><button class="icon-button" type="button" id="close-finance-history" aria-label="Fechar">×</button></div><div class="dialog-form"><div class="note-box"><strong>Lançamento original preservado</strong><p>${safe(original.tipo)} · ${money(original.valor)} · ${safe(shortDate(original.data))} · ${safe(original.categoria || "Sem categoria")}</p></div><div class="finance-history-list">${historyMarkup || `<p class="muted">Sem eventos de alteração registrados.</p>`}</div><div class="dialog-actions"><button class="secondary-button" type="button" id="close-finance-history-footer">Fechar</button></div></div>`;
+  sub.querySelectorAll("#close-finance-history, #close-finance-history-footer").forEach(button => button.addEventListener("click", () => sub.close()));
+  sub.showModal();
 }
 
 /* ===================== MÓDULO DE ESTOQUE & AUDITORIA ===================== */
@@ -914,9 +1384,9 @@ function renderSalesModule() {
               <td class="muted">${safe(sale.responsavel || "—")}</td>
               <td>
                 <div class="row-actions">
-                  ${sale.status !== "Cancelado" ? `<button class="tiny-button" data-action="nf-from-sale:${sale.id}" title="Preparar Nota Fiscal">NF</button>` : ""}
-                  ${sale.status !== "Cancelado" ? `<button class="tiny-button danger" data-action="cancel-sale:${sale.id}">Cancelar</button>` : ""}
-                  <button class="tiny-button danger" data-action="delete:servicos:${sale.id}">Excluir</button>
+                  ${sale.status !== "Cancelado" ? `<button class="tiny-button" data-action="nf-from-sale:${safe(sale.id)}" title="Preparar Nota Fiscal">NF</button>` : ""}
+                  ${sale.status !== "Cancelado" ? `<button class="tiny-button danger" data-action="cancel-sale:${safe(sale.id)}">Cancelar</button>` : ""}
+                  <button class="tiny-button danger" data-action="delete:servicos:${safe(sale.id)}">Excluir</button>
                 </div>
               </td>
             </tr>`;
@@ -953,7 +1423,7 @@ function openSaleDialog() {
           <label for="sale-client-select">Cliente selecionado</label>
           <select id="sale-client-select" name="clienteId">
             <option value="">Consumidor sem cadastro (venda avulsa)</option>
-            ${clients.map(c => `<option value="${c.id}" data-search="${safe((c.nome + " " + (c.cpf || "")).toLowerCase())}">${safe(c.nome)}${c.cpf ? ` — CPF: ${safe(c.cpf)}` : ""}</option>`).join("")}
+            ${clients.map(c => `<option value="${safe(c.id)}" data-search="${safe((c.nome + " " + (c.cpf || "")).toLowerCase())}">${safe(c.nome)}${c.cpf ? ` — CPF: ${safe(c.cpf)}` : ""}</option>`).join("")}
           </select>
         </div>
 
@@ -1018,13 +1488,13 @@ function openSaleDialog() {
         <label>Produto do estoque ou serviço</label>
         <select class="item-product-select">
           <option value="">-- Serviço / Item avulso --</option>
-          ${stockProducts.map(p => `<option value="${p.id}" data-price="${Number(p.precoVenda || p.custo || 0)}" data-unit="${safe(p.unidade || "unidades")}" data-stock="${Number(p.quantidade || 0)}">${safe(p.nome)} (Disp.: ${formatQuantity(p.quantidade, p.unidade)})</option>`).join("")}
+          ${stockProducts.map(p => `<option value="${safe(p.id)}" data-price="${Number(p.precoVenda || p.custo || 0)}" data-unit="${safe(p.unidade || "unidades")}" data-stock="${Number(p.quantidade || 0)}">${safe(p.nome)} (Disp.: ${formatQuantity(p.quantidade, p.unidade)})</option>`).join("")}
         </select>
         <input type="text" class="item-custom-name" placeholder="Nome do serviço ou produto..." style="margin-top:4px">
       </div>
       <div class="field">
         <label>Quantidade</label>
-        <input type="number" class="item-qty" min="0.001" max="${MAX_STOCK_QTY}" step="any" value="1">
+        <input type="number" class="item-qty" min="1" max="${MAX_STOCK_QTY}" step="1" value="1">
         <span class="field-hint item-unit-label">unidades</span>
       </div>
       <div class="field">
@@ -1047,12 +1517,17 @@ function openSaleDialog() {
         const prod = records("estoque").find(p => p.id === sel.value);
         customName.value = prod ? prod.nome : "";
         customName.readOnly = true;
-        unitLabel.textContent = opt.dataset.unit || "unidades";
+        const unit = prod?.unidade || opt.dataset.unit || "unidades";
+        unitLabel.textContent = unit;
+        qtyInput.step = DECIMAL_UNITS.has(unit) ? "0.001" : "1";
+        qtyInput.min = DECIMAL_UNITS.has(unit) ? "0.001" : "1";
         priceInput.value = formatMoneyInputFromNumber(Number(opt.dataset.price || 0));
       } else {
         customName.value = "";
         customName.readOnly = false;
         unitLabel.textContent = "unidades";
+        qtyInput.step = "1";
+        qtyInput.min = "1";
         priceInput.value = "R$ 0,00";
       }
       recalcSaleTotal();
@@ -1124,169 +1599,211 @@ function openSaleDialog() {
 
   dialog.querySelectorAll("[data-close]").forEach(btn => btn.addEventListener("click", () => dialog.close()));
 
+  let saleSubmissionInProgress = false;
+  let saleSubmissionCompleted = false;
+
   dialog.querySelector("#sale-form").addEventListener("submit", e => {
     e.preventDefault();
-    const errorEl = dialog.querySelector("#sale-form-error");
-    errorEl.textContent = "";
+    if (saleSubmissionInProgress || saleSubmissionCompleted) return;
 
-    const data = dialog.querySelector("#sale-date").value;
-    if (!isValidDateISO(data)) {
-      errorEl.textContent = "Informe uma data válida para a venda.";
-      return;
-    }
+    saleSubmissionInProgress = true;
+    let submitButton = null;
+    let errorEl = null;
+    let operationSnapshot = null;
+    let operationCommitted = false;
 
-    const status = dialog.querySelector("#sale-status").value;
-    const vencimento = dialog.querySelector("#sale-due-date").value;
-    if ((status === "Parcial" || status === "Pendente") && !isValidDateISO(vencimento)) {
-      errorEl.textContent = "Informe uma data de vencimento válida para o saldo a receber.";
-      return;
-    }
+    try {
+      const form = e.currentTarget;
+      submitButton = form.querySelector('button[type="submit"]');
+      if (submitButton) submitButton.disabled = true;
+      errorEl = dialog.querySelector("#sale-form-error");
+      errorEl.textContent = "";
 
-    const clientId = dialog.querySelector("#sale-client-select").value;
-    const client = clients.find(c => c.id === clientId) || null;
-
-    if ((status === "Parcial" || status === "Pendente") && !client) {
-      errorEl.textContent = "Selecione ou cadastre um cliente para registrar vendas pendentes ou parcialmente pagas.";
-      return;
-    }
-
-    const itens = [];
-    const allowNeg = currentUser().config.permitirEstoqueNegativo;
-
-    for (const row of container.querySelectorAll(".sale-item-row")) {
-      const prodId = row.querySelector(".item-product-select").value;
-      const nome = row.querySelector(".item-custom-name").value.trim();
-      const qty = Number(row.querySelector(".item-qty").value);
-      const unitPrice = parseMoneyInput(row.querySelector(".item-price").value);
-
-      if (!nome) {
-        errorEl.textContent = "Preencha o nome de todos os itens da venda.";
-        return;
-      }
-      if (!Number.isFinite(qty) || qty <= 0 || qty > MAX_STOCK_QTY) {
-        errorEl.textContent = `Quantidade inválida para "${nome}".`;
-        return;
-      }
-      if (unitPrice <= 0) {
-        errorEl.textContent = `O valor unitário de "${nome}" deve ser maior que R$ 0,00.`;
+      const data = dialog.querySelector("#sale-date").value;
+      if (!isValidDateISO(data)) {
+        errorEl.textContent = "Informe uma data válida para a venda.";
         return;
       }
 
-      if (prodId) {
-        const prod = records("estoque").find(p => p.id === prodId);
-        if (!prod) {
-          errorEl.textContent = `Produto "${nome}" não encontrado no estoque.`;
+      const status = dialog.querySelector("#sale-status").value;
+      const vencimento = dialog.querySelector("#sale-due-date").value;
+      if ((status === "Parcial" || status === "Pendente") && !isValidDateISO(vencimento)) {
+        errorEl.textContent = "Informe uma data de vencimento válida para o saldo a receber.";
+        return;
+      }
+
+      const clientId = dialog.querySelector("#sale-client-select").value;
+      const client = clients.find(c => c.id === clientId) || null;
+
+      if ((status === "Parcial" || status === "Pendente") && !client) {
+        errorEl.textContent = "Selecione ou cadastre um cliente para registrar vendas pendentes ou parcialmente pagas.";
+        return;
+      }
+
+      const itens = [];
+      const allowNeg = currentUser().config.permitirEstoqueNegativo;
+
+      for (const row of container.querySelectorAll(".sale-item-row")) {
+        const prodId = row.querySelector(".item-product-select").value;
+        const product = prodId ? records("estoque").find(item => item.id === prodId) : null;
+        const nome = row.querySelector(".item-custom-name").value.trim();
+        const qty = Number(row.querySelector(".item-qty").value);
+        const unit = product?.unidade || "unidades";
+        const unitPrice = parseMoneyInput(row.querySelector(".item-price").value);
+
+        if (!nome) {
+          errorEl.textContent = "Preencha o nome de todos os itens da venda.";
           return;
         }
-        const alreadyRequested = itens.filter(i => i.produtoId === prodId).reduce((s, i) => s + i.quantidade, 0);
-        if (!allowNeg && (alreadyRequested + qty) > Number(prod.quantidade || 0)) {
-          errorEl.textContent = `Estoque insuficiente para "${prod.nome}". Disponível: ${formatQuantity(prod.quantidade, prod.unidade)}.`;
+        if (!Number.isFinite(qty) || qty <= 0 || qty > MAX_STOCK_QTY) {
+          errorEl.textContent = `Quantidade inválida para "${nome}".`;
           return;
         }
-        itens.push({
-          tipo: "produto",
-          produtoId: prod.id,
-          nome: prod.nome,
-          quantidade: qty,
-          unidade: prod.unidade || "unidades",
-          valorUnitario: unitPrice,
-          subtotal: Math.round(qty * unitPrice * 100) / 100
-        });
-      } else {
-        itens.push({
-          tipo: "servico",
-          produtoId: "",
-          nome,
-          quantidade: qty,
-          unidade: "unidades",
-          valorUnitario: unitPrice,
-          subtotal: Math.round(qty * unitPrice * 100) / 100
-        });
-      }
-    }
+        if (!DECIMAL_UNITS.has(unit) && !Number.isInteger(qty)) {
+          errorEl.textContent = `A unidade "${unit}" exige quantidade inteira para "${nome}".`;
+          return;
+        }
+        if (DECIMAL_UNITS.has(unit) && Math.abs(qty - Math.round(qty * 1000) / 1000) > 1e-9) {
+          errorEl.textContent = `A quantidade de "${nome}" pode ter no máximo três casas decimais.`;
+          return;
+        }
+        if (unitPrice <= 0) {
+          errorEl.textContent = `O valor unitário de "${nome}" deve ser maior que R$ 0,00.`;
+          return;
+        }
 
-    const total = Math.round(itens.reduce((s, i) => s + i.subtotal, 0) * 100) / 100;
-    let valorPago = total;
-    if (status === "Pendente") valorPago = 0;
-    if (status === "Parcial") {
-      valorPago = parseMoneyInput(paidInput.value);
-      if (valorPago <= 0 || valorPago >= total) {
-        errorEl.textContent = "No pagamento parcial, o valor já pago deve ser maior que R$ 0,00 e menor que o total da venda.";
-        return;
-      }
-    }
-
-    const saleId = crypto.randomUUID();
-    const saleRecord = {
-      id: saleId,
-      clienteId: client ? client.id : "",
-      cliente: client ? client.nome : "Consumidor não identificado",
-      clienteCpf: client ? (client.cpf || "") : "",
-      nome: itens.map(i => i.nome).join(", "),
-      itens,
-      valor: total,
-      valorPago,
-      data,
-      vencimento: status === "Pago" ? "" : vencimento,
-      pagamento: dialog.querySelector("#sale-payment").value,
-      status,
-      responsavel: currentUser().nome,
-      estoqueBaixado: false,
-      criadoEm: new Date().toISOString()
-    };
-
-    // 1. Baixa de estoque sem duplicidade
-    itens.forEach(item => {
-      if (item.produtoId) {
-        const prod = records("estoque").find(p => p.id === item.produtoId);
-        if (prod) {
-          logStockMovement({
-            produto: prod,
-            delta: -item.quantidade,
-            tipo: "Saída (Venda)",
-            origemId: saleId,
-            origemDescricao: `Venda para ${saleRecord.cliente}`
+        if (prodId) {
+          const prod = product;
+          if (!prod) {
+            errorEl.textContent = `Produto "${nome}" não encontrado no estoque.`;
+            return;
+          }
+          const alreadyRequested = itens.filter(i => i.produtoId === prodId).reduce((s, i) => s + i.quantidade, 0);
+          if (!allowNeg && (alreadyRequested + qty) > Number(prod.quantidade || 0)) {
+            errorEl.textContent = `Estoque insuficiente para "${prod.nome}". Disponível: ${formatQuantity(prod.quantidade, prod.unidade)}.`;
+            return;
+          }
+          itens.push({
+            tipo: "produto",
+            produtoId: prod.id,
+            nome: prod.nome,
+            quantidade: qty,
+            unidade: prod.unidade || "unidades",
+            valorUnitario: unitPrice,
+            subtotal: Math.round(qty * unitPrice * 100) / 100
+          });
+        } else {
+          itens.push({
+            tipo: "servico",
+            produtoId: "",
+            nome,
+            quantidade: qty,
+            unidade: "unidades",
+            valorUnitario: unitPrice,
+            subtotal: Math.round(qty * unitPrice * 100) / 100
           });
         }
       }
-    });
-    saleRecord.estoqueBaixado = true;
 
-    // 2. Integração Financeira (apenas o que efetivamente entrou no caixa entra como Receita Paga)
-    if (valorPago > 0) {
-      records("financeiro").push({
-        id: crypto.randomUUID(),
-        origem: `venda:${saleId}`,
-        descricao: `Venda: ${saleRecord.nome} (${saleRecord.cliente})`,
-        valor: valorPago,
-        categoria: "Serviço ou venda",
-        tipo: "Receita",
-        status: "Pago",
-        data
-      });
-    }
+      const total = Math.round(itens.reduce((s, i) => s + i.subtotal, 0) * 100) / 100;
+      let valorPago = total;
+      if (status === "Pendente") valorPago = 0;
+      if (status === "Parcial") {
+        valorPago = parseMoneyInput(paidInput.value);
+        if (valorPago <= 0 || valorPago >= total) {
+          errorEl.textContent = "No pagamento parcial, o valor já pago deve ser maior que R$ 0,00 e menor que o total da venda.";
+          return;
+        }
+      }
 
-    // 3. Integração com Caderneta Digital (Contas a Receber) se Pendente ou Parcial
-    if (status === "Pendente" || status === "Parcial") {
-      records("caderneta").push({
-        id: crypto.randomUUID(),
-        origemVendaId: saleId,
-        clienteId: client.id,
-        cliente: client.nome,
-        clienteCpf: client.cpf || "",
-        descricao: `Venda (${shortDate(data)}): ${saleRecord.nome}`,
+      operationSnapshot = serializeWorkspace(currentUser());
+      const saleId = crypto.randomUUID();
+      const saleRecord = {
+        id: saleId,
+        clienteId: client ? client.id : "",
+        cliente: client ? client.nome : "Consumidor não identificado",
+        clienteCpf: client ? (client.cpf || "") : "",
+        nome: itens.map(i => i.nome).join(", "),
+        itens,
         valor: total,
-        pago: valorPago,
-        dataVenda: data,
-        vencimento
-      });
-    }
+        valorPago,
+        data,
+        vencimento: status === "Pago" ? "" : vencimento,
+        pagamento: dialog.querySelector("#sale-payment").value,
+        status,
+        responsavel: currentUser().nome,
+        estoqueBaixado: false,
+        criadoEm: new Date().toISOString()
+      };
 
-    records("servicos").push(saleRecord);
-    persistUser();
-    dialog.close();
-    toast("Venda registrada com sucesso!");
-    render();
+      // 1. Baixa de estoque sem duplicidade
+      itens.forEach(item => {
+        if (item.produtoId) {
+          const prod = records("estoque").find(p => p.id === item.produtoId);
+          if (prod) {
+            logStockMovement({
+              produto: prod,
+              delta: -item.quantidade,
+              tipo: "Saída (Venda)",
+              origemId: saleId,
+              origemDescricao: `Venda para ${saleRecord.cliente}`
+            });
+          }
+        }
+      });
+      saleRecord.estoqueBaixado = true;
+
+      // 2. Integração Financeira (apenas o que efetivamente entrou no caixa entra como Receita Paga)
+      if (valorPago > 0) {
+        records("financeiro").push({
+          id: crypto.randomUUID(),
+          origem: `venda:${saleId}`,
+          descricao: `Venda: ${saleRecord.nome} (${saleRecord.cliente})`,
+          valor: valorPago,
+          categoria: "Serviço ou venda",
+          tipo: "Receita",
+          status: "Pago",
+          data
+        });
+      }
+
+      // 3. Integração com Caderneta Digital (Contas a Receber) se Pendente ou Parcial
+      if (status === "Pendente" || status === "Parcial") {
+        records("caderneta").push({
+          id: crypto.randomUUID(),
+          origemVendaId: saleId,
+          clienteId: client.id,
+          cliente: client.nome,
+          clienteCpf: client.cpf || "",
+          descricao: `Venda (${shortDate(data)}): ${saleRecord.nome}`,
+          valor: total,
+          pago: valorPago,
+          dataVenda: data,
+          vencimento
+        });
+      }
+
+      records("servicos").push(saleRecord);
+      if (!persistUser()) {
+        restoreCurrentWorkspaceSnapshot(operationSnapshot);
+        return;
+      }
+      operationCommitted = true;
+      saleSubmissionCompleted = true;
+      dialog.close();
+      toast("Venda registrada com sucesso!");
+      render();
+    } catch {
+      if (!operationCommitted && operationSnapshot) restoreCurrentWorkspaceSnapshot(operationSnapshot);
+      if (operationCommitted) {
+        toast("A venda foi salva, mas a tela não pôde ser atualizada. Atualize a página para conferir o registro.");
+      } else if (errorEl) {
+        errorEl.textContent = "Não foi possível registrar a venda. Nenhuma alteração foi mantida; confira os dados e tente novamente.";
+      }
+    } finally {
+      saleSubmissionInProgress = false;
+      if (!saleSubmissionCompleted && submitButton) submitButton.disabled = false;
+    }
   });
 
   dialog.showModal();
@@ -1295,7 +1812,7 @@ function openSaleDialog() {
 function cancelSale(saleId) {
   const sale = records("servicos").find(s => s.id === saleId);
   if (!sale || sale.status === "Cancelado") return;
-  if (!confirm("Cancelar esta venda? O estoque será estornado e os lançamentos vinculados serão removidos.")) return;
+  if (!confirm("Cancelar esta venda? O estoque será estornado, as pendências serão encerradas e os lançamentos financeiros vinculados serão preservados no histórico e retirados dos totais.")) return;
 
   const normalized = normalizeSaleRecord(sale);
   if (normalized.estoqueBaixado) {
@@ -1317,11 +1834,11 @@ function cancelSale(saleId) {
   }
 
   const user = currentUser();
-  user.financeiro = records("financeiro").filter(f => f.origem !== `venda:${sale.id}` && !String(f.origem || "").startsWith(`caderneta-venda:${sale.id}`));
-  user.caderneta = records("caderneta").filter(c => c.origemVendaId !== sale.id);
+  removeFinanceEntriesForSale(sale.id, "cancelada");
+  closeCadernetaEntriesForSale(sale.id, "cancelada");
   sale.status = "Cancelado";
 
-  persistUser();
+  if (!persistUser()) return;
   toast("Venda cancelada e estoque estornado.");
   render();
 }
@@ -1392,6 +1909,7 @@ function openQuickClientSubDialog(onCreated) {
     cepInput.value = formatCEP(cepInput.value);
     if (onlyDigits(cepInput.value).length === 8) {
       buscarEnderecoPorCEP(cepInput.value, {
+        source: cepInput,
         estado: sub.querySelector("#qc-estado"),
         cidade: sub.querySelector("#qc-cidade"),
         bairro: sub.querySelector("#qc-bairro"),
@@ -1429,7 +1947,7 @@ function openQuickClientSubDialog(onCreated) {
       observacoes: ""
     };
     records("clientes").push(newClient);
-    persistUser();
+    if (!persistUser()) return;
     sub.close();
     if (onCreated) onCreated(newClient);
   });
@@ -1442,6 +1960,7 @@ function openQuickClientSubDialog(onCreated) {
 function registerPayment(id) {
   const item = records("caderneta").find(record => record.id === id);
   if (!item) return;
+  if (item.canceladaNaOrigem) return toast("Esta pendência foi encerrada porque a venda de origem foi cancelada.");
   const remaining = Math.max(0, Math.round((Number(item.valor || 0) - Number(item.pago || 0)) * 100) / 100);
   if (remaining <= 0) return toast("Esta pendência já está quitada.");
 
@@ -1480,25 +1999,50 @@ function registerPayment(id) {
   sub.querySelector("#pay-debt-form").addEventListener("submit", e => {
     e.preventDefault();
     const errEl = sub.querySelector("#pay-error");
+    const submitButton = e.currentTarget.querySelector('button[type="submit"]');
+    if (submitButton.disabled) return;
+    submitButton.disabled = true;
     errEl.textContent = "";
+    const currentItem = records("caderneta").find(record => record.id === id);
+    if (!currentItem) {
+      errEl.textContent = "Esta pendência não está mais disponível. Atualize a tela e tente novamente.";
+      submitButton.disabled = false;
+      return;
+    }
+    if (currentItem.canceladaNaOrigem) {
+      errEl.textContent = "Esta pendência foi encerrada porque a venda de origem foi cancelada.";
+      submitButton.disabled = false;
+      return;
+    }
     const payment = parseMoneyInput(amountInput.value);
     const payDate = sub.querySelector("#pay-date").value;
+    const currentRemaining = Math.max(0, Math.round((Number(currentItem.valor || 0) - Number(currentItem.pago || 0)) * 100) / 100);
 
-    if (!isValidDateISO(payDate)) { errEl.textContent = "Informe uma data válida."; return; }
-    if (payment <= 0 || payment > remaining) {
-      errEl.textContent = `O valor deve ser maior que R$ 0,00 e até ${money(remaining)}.`;
+    if (!isValidDateISO(payDate)) {
+      errEl.textContent = "Informe uma data válida.";
+      submitButton.disabled = false;
+      return;
+    }
+    if (currentRemaining <= 0) {
+      errEl.textContent = "Esta pendência já está quitada.";
+      submitButton.disabled = false;
+      return;
+    }
+    if (payment <= 0 || payment > currentRemaining) {
+      errEl.textContent = `O valor deve ser maior que R$ 0,00 e até ${money(currentRemaining)}.`;
+      submitButton.disabled = false;
       return;
     }
 
-    item.pago = Math.round((Number(item.pago || 0) + payment) * 100) / 100;
-    const isPaidOff = item.pago >= Number(item.valor || 0);
-    if (isPaidOff) item.pago = Number(item.valor || 0);
+    currentItem.pago = Math.round((Number(currentItem.pago || 0) + payment) * 100) / 100;
+    const isPaidOff = currentItem.pago >= Number(currentItem.valor || 0);
+    if (isPaidOff) currentItem.pago = Number(currentItem.valor || 0);
 
     // Sincroniza venda vinculada, se houver
-    if (item.origemVendaId) {
-      const sale = records("servicos").find(s => s.id === item.origemVendaId);
+    if (currentItem.origemVendaId) {
+      const sale = records("servicos").find(s => s.id === currentItem.origemVendaId);
       if (sale) {
-        sale.valorPago = item.pago;
+        sale.valorPago = currentItem.pago;
         sale.status = isPaidOff ? "Pago" : "Parcial";
       }
     }
@@ -1506,8 +2050,8 @@ function registerPayment(id) {
     // Registra exatamente o valor recebido hoje no caixa financeiro sem duplicar
     records("financeiro").push({
       id: crypto.randomUUID(),
-      origem: item.origemVendaId ? `caderneta-venda:${item.origemVendaId}:${crypto.randomUUID()}` : `caderneta:${id}:${crypto.randomUUID()}`,
-      descricao: `Recebimento (${item.cliente}): ${item.descricao}`,
+      origem: currentItem.origemVendaId ? `caderneta-venda:${currentItem.origemVendaId}:${crypto.randomUUID()}` : `caderneta:${id}:${crypto.randomUUID()}`,
+      descricao: `Recebimento (${currentItem.cliente}): ${currentItem.descricao}`,
       valor: payment,
       categoria: "Recebimento de cliente",
       tipo: "Receita",
@@ -1515,7 +2059,10 @@ function registerPayment(id) {
       data: payDate
     });
 
-    persistUser();
+    if (!persistUser()) {
+      submitButton.disabled = false;
+      return;
+    }
     sub.close();
     toast(isPaidOff ? "Dívida quitada e atualizada no financeiro!" : "Pagamento parcial registrado!");
     render();
@@ -1538,6 +2085,11 @@ function isFiscalReady(fc) {
   );
 }
 
+function fiscalStatusLabel(nf) {
+  if (nf?.status === "Autorizada (Homologação)") return "Simulação interna (sem validade fiscal)";
+  return nf?.status || "Status indisponível";
+}
+
 function renderFiscalModule() {
   const user = currentUser();
   const fc = user.fiscalConfig;
@@ -1550,13 +2102,13 @@ function renderFiscalModule() {
   return `${pageHeading("Documentos Fiscais Eletrônicos", "Notas Fiscais", "Estrutura para NF-e (Produtos), NFC-e (Consumidor) e NFS-e (Serviços) integrada às vendas.", "Nova pré-nota / documento", "new-nf")}
     <div class="fiscal-banner ${ready && hasProvider ? "ready" : ""}">
       <div>
-        <strong>${ready && hasProvider ? "Ambiente fiscal configurado" : "Preparação fiscal e emissão oficial"}</strong>
+        <strong>${ready && hasProvider ? "Dados fiscais cadastrados" : "Preparação fiscal e emissão oficial"}</strong>
         <p style="margin:6px 0 0;font-size:11px;line-height:1.55">
           ${!ready
             ? "Cadastre os dados fiscais completos do emitente (Razão Social, CNPJ válido, Regime Tributário e Endereço) na aba <strong>Dados Fiscais da Empresa</strong>."
             : !hasProvider
               ? "Dados do emitente preenchidos. Como não há certificado digital A1/A3 e provedor fiscal autorizado (SEFAZ/Prefeitura) conectados, os documentos gerados operam em <strong>modo de pré-visualização e rascunho interno sem validade fiscal</strong>."
-              : "Emitente e credenciais do provedor configurados. Pronto para envio via API fiscal autorizada."}
+              : "Os dados do emitente e do provedor foram preenchidos, mas a transmissão fiscal não está implementada. Os documentos gerados permanecem como pré-visualizações internas sem validade fiscal."}
         </p>
       </div>
       <button class="secondary-button" data-nf-tab="config">Configurar dados fiscais</button>
@@ -1607,11 +2159,11 @@ function renderFiscalList(list) {
               </td>
               <td class="muted">${nf.vendaId ? `Venda #${safe(nf.vendaId.slice(0, 8))}` : "Avulsa"}</td>
               <td><strong>${money(nf.valorTotal)}</strong></td>
-              <td><span class="status ${nf.status === "Cancelada" ? "cancelado" : "rascunho"}">${safe(nf.status)}</span></td>
+              <td><span class="status ${nf.status === "Cancelada" ? "cancelado" : "rascunho"}">${safe(fiscalStatusLabel(nf))}</span></td>
               <td>
                 <div class="row-actions">
-                  <button class="tiny-button" data-action="preview-nf:${nf.id}">Visualizar / Baixar</button>
-                  ${nf.status !== "Cancelada" ? `<button class="tiny-button danger" data-action="cancel-nf:${nf.id}">Cancelar</button>` : ""}
+                  <button class="tiny-button" data-action="preview-nf:${safe(nf.id)}">Visualizar / Baixar</button>
+                  ${nf.status !== "Cancelada" ? `<button class="tiny-button danger" data-action="cancel-nf:${safe(nf.id)}">Cancelar</button>` : ""}
                 </div>
               </td>
             </tr>`;
@@ -1740,7 +2292,7 @@ function openNewFiscalDialog(preselectedSaleId = "") {
           <label for="nf-sale-select">Venda vinculada *</label>
           <select id="nf-sale-select" name="vendaId" required>
             <option value="">Selecione uma venda registrada...</option>
-            ${sales.map(s => `<option value="${s.id}" ${s.id === preselectedSaleId ? "selected" : ""}>${shortDate(s.data)} · ${safe(s.cliente)} · ${money(s.valor)}</option>`).join("")}
+            ${sales.map(s => `<option value="${safe(s.id)}" ${s.id === preselectedSaleId ? "selected" : ""}>${shortDate(s.data)} · ${safe(s.cliente)} · ${money(s.valor)}</option>`).join("")}
           </select>
         </div>
         <div class="field">
@@ -1862,18 +2414,14 @@ function openNewFiscalDialog(preselectedSaleId = "") {
       ]
     };
 
-    const sefaz = simularTransmissaoSEFAZ(nfDoc);
-    nfDoc.status = "Autorizada (Homologação)";
-    nfDoc.chaveAcesso = sefaz.chaveAcesso;
-    nfDoc.protocoloAutorizacao = sefaz.protocolo;
-    nfDoc.numero = sefaz.numeroNota;
+    nfDoc.status = "Pré-visualização interna (sem validade fiscal)";
     nfDoc.historico.push({
       dataHora: new Date().toLocaleString("pt-BR"),
-      evento: `Autorizado o uso da ${nfDoc.modelo} - Protocolo ${sefaz.protocolo}`
+      evento: `Pré-visualização interna da ${nfDoc.modelo} gerada. Nenhum documento foi transmitido à SEFAZ ou à Prefeitura.`
     });
 
     records("notasFiscais").push(nfDoc);
-    persistUser();
+    if (!persistUser()) return;
     dialog.close();
     toast("Pré-visualização fiscal gerada.");
     previewFiscalDoc(nfDoc.id);
@@ -1892,7 +2440,7 @@ function previewFiscalDoc(nfId) {
       <div>
         <p class="eyebrow">${safe(nf.modelo)}</p>
         <h2>Documento Interno #${safe(nf.numeroInterno)}</h2>
-        <p>Status: <strong>${safe(nf.status)}</strong></p>
+        <p>Status: <strong>${safe(fiscalStatusLabel(nf))}</strong></p>
       </div>
       <button class="icon-button" data-close aria-label="Fechar">×</button>
     </div>
@@ -1973,7 +2521,7 @@ function cancelFiscalDoc(nfId) {
   nf.status = "Cancelada";
   nf.historico = nf.historico || [];
   nf.historico.push({ dataHora: new Date().toLocaleString("pt-BR"), evento: "Documento interno cancelado pelo usuário." });
-  persistUser();
+  if (!persistUser()) return;
   toast("Documento cancelado.");
   render();
 }
@@ -1984,12 +2532,10 @@ function renderReports() {
   const allTotals = financeTotals();
   const monthTotals = financeTotals(monthTransactions());
   const cad = getCadernetaMetrics();
-  const pendingFinanceAll = records("financeiro")
-    .filter(i => i.tipo === "Receita" && i.status === "Pendente" && !String(i.origem || "").startsWith("venda:"))
-    .reduce((s, i) => s + Number(i.valor || 0), 0);
+  const pendingFinanceAll = allTotals.pendingFinance;
   const totalAReceber = cad.totalReceivable + pendingFinanceAll;
 
-  const debtors = records("caderneta").filter(item => Number(item.valor || 0) > Number(item.pago || 0));
+  const debtors = records("caderneta").filter(item => !item.canceladaNaOrigem && Number(item.valor || 0) > Number(item.pago || 0));
 
   const itemCounts = new Map();
   records("servicos").filter(s => s.status !== "Cancelado").map(normalizeSaleRecord).forEach(sale => {
@@ -2254,12 +2800,22 @@ async function initializeAuth() {
 function openRecordDialog(key, id = null) {
   if (key === "servicos") return openSaleDialog();
 
-  const dialog = document.querySelector("#record-dialog");
   const existing = id ? records(key).find(record => record.id === id) : null;
+  if (key === "financeiro" && existing && isFinanceAdjustmentRecord(existing)) {
+    return toast("Registros de estorno ou substituição são imutáveis. Consulte o histórico relacionado.");
+  }
+  if (key === "financeiro" && existing && (hasFinanceVoidAdjustment(existing) || existing.origemFinanceiraCancelada)) {
+    return toast("Este lançamento já foi estornado ou corrigido e não pode ser editado. Consulte o histórico ou corrija a operação no módulo de origem.");
+  }
+
+  const dialog = document.querySelector("#record-dialog");
   editingId = id;
-  const fields = FIELDS[key].map(([name, label, type, required = false, options = [], full = false]) =>
-    renderField(name, label, type, required, options, full, existing?.[name] ?? defaultValue(name, type))
-  ).join("");
+  const fields = FIELDS[key].map(([name, label, type, required = false, options = [], full = false]) => {
+    const value = key === "caderneta" && name === "cliente"
+      ? (existing?.clienteId || existing?.cliente || "")
+      : existing?.[name] ?? defaultValue(name, type);
+    return renderField(name, label, type, required, options, full, value);
+  }).join("");
 
   dialog.innerHTML = `
     <div class="dialog-head">
@@ -2293,6 +2849,7 @@ function openRecordDialog(key, id = null) {
       inp.value = formatCEP(inp.value);
       if (key === "clientes" && onlyDigits(inp.value).length === 8) {
         buscarEnderecoPorCEP(inp.value, {
+          source: inp,
           estado: dialog.querySelector("#field-estado"),
           cidade: dialog.querySelector("#field-cidade"),
           bairro: dialog.querySelector("#field-bairro"),
@@ -2339,7 +2896,10 @@ function renderField(name, label, type, required, options, full, value) {
   if (type === "select") {
     control = `<select id="${id}" name="${name}" ${req}>${options.map(option => `<option value="${safe(option)}" ${value === option ? "selected" : ""}>${safe(option || "Selecione...")}</option>`).join("")}</select>`;
   } else if (type === "client") {
-    control = `<select id="${id}" name="${name}" ${req}><option value="">Selecione um cliente...</option>${records("clientes").map(client => `<option value="${safe(client.nome)}" data-client-id="${client.id}" ${value === client.nome ? "selected" : ""}>${safe(client.nome)}${client.cpf ? ` (${safe(client.cpf)})` : ""}</option>`).join("")}</select>`;
+    const clients = records("clientes");
+    const selectedClient = clients.find(client => client.id === value)
+      || (clients.filter(client => client.nome === value).length === 1 ? clients.find(client => client.nome === value) : null);
+    control = `<select id="${id}" name="${name}" ${req}><option value="">Selecione um cliente...</option>${clients.map(client => `<option value="${safe(client.id)}" data-client-id="${safe(client.id)}" ${client.id === selectedClient?.id ? "selected" : ""}>${safe(client.nome)}${client.cpf ? ` (${safe(client.cpf)})` : ""}</option>`).join("")}</select>`;
   } else if (type === "textarea") {
     control = `<textarea id="${id}" name="${name}" ${req}>${safe(value)}</textarea>`;
   } else if (type === "money") {
@@ -2440,12 +3000,16 @@ function saveRecord(event) {
       errEl.textContent = `A unidade "${record.unidade}" exige quantidade inteira.`;
       return;
     }
+    if (isDec && (Math.abs(qty - Math.round(qty * 1000) / 1000) > 1e-9 || Math.abs(min - Math.round(min * 1000) / 1000) > 1e-9)) {
+      errEl.textContent = "Quantidades fracionárias podem ter no máximo três casas decimais.";
+      return;
+    }
     if (!Number.isFinite(min) || min < 0 || min > MAX_STOCK_QTY) {
       errEl.textContent = "Estoque mínimo inválido.";
       return;
     }
-    record.quantidade = qty;
-    record.minimo = min;
+    record.quantidade = isDec ? Math.round(qty * 1000) / 1000 : qty;
+    record.minimo = isDec ? Math.round(min * 1000) / 1000 : min;
   }
 
   if (key === "caderneta") {
@@ -2454,19 +3018,121 @@ function saveRecord(event) {
       return;
     }
     if (record.pago >= record.valor) record.pago = record.valor;
-    const cli = records("clientes").find(c => c.nome === record.cliente);
-    record.clienteId = cli ? cli.id : "";
-    record.clienteCpf = cli ? (cli.cpf || "") : "";
+    const clients = records("clientes");
+    const cli = clients.find(client => client.id === record.cliente)
+      || (clients.filter(client => client.nome === record.cliente).length === 1 ? clients.find(client => client.nome === record.cliente) : null);
+    if (!cli) {
+      errEl.textContent = "Selecione um cliente válido. Nomes repetidos precisam ser identificados pelo cadastro correto.";
+      return;
+    }
+    record.cliente = cli.nome;
+    record.clienteId = cli.id;
+    record.clienteCpf = cli.cpf || "";
+    const existingDebt = records("caderneta").find(item => item.id === editingId);
+    if (existingDebt?.canceladaNaOrigem) {
+      errEl.textContent = "Esta pendência encerrada mantém o histórico da venda cancelada e não pode ser alterada.";
+      return;
+    }
   }
 
   const list = records(key);
   const existingIndex = editingId ? list.findIndex(item => item.id === editingId) : -1;
+  const previousRecord = existingIndex >= 0 ? list[existingIndex] : null;
+  if (key === "caderneta" && previousRecord) {
+    if (Number(record.pago) !== Number(previousRecord.pago || 0)) {
+      errEl.textContent = "Use o botão Receber para registrar pagamentos e manter o histórico financeiro correto.";
+      return;
+    }
+    if (Number(record.valor) < Number(previousRecord.pago || 0)) {
+      errEl.textContent = "O valor total não pode ficar abaixo do que já foi recebido.";
+      return;
+    }
+  }
+  if (key === "financeiro" && existingIndex >= 0) {
+    const existing = list[existingIndex];
+    if (isFinanceAdjustmentRecord(existing)) {
+      errEl.textContent = "Registros de estorno ou substituição são imutáveis. Consulte o histórico relacionado.";
+      return;
+    }
+    if (isLinkedFinanceRecord(existing)) {
+      if (hasFinanceVoidAdjustment(existing) || existing.origemFinanceiraCancelada) {
+        errEl.textContent = "Este lançamento já foi estornado ou corrigido e não pode ser sobrescrito. Consulte o histórico ou corrija a operação no módulo de origem.";
+        return;
+      }
+      const immutableFields = ["tipo", "data", "status"];
+      if (immutableFields.some(field => String(record[field] ?? "") !== String(existing[field] ?? ""))) {
+        errEl.textContent = "Tipo, data e status de lançamentos vinculados não podem ser alterados diretamente. Corrija a operação no módulo de origem.";
+        return;
+      }
+      if (financeDraftChanges(existing, record).length) {
+        openFinanceAdjustmentDialog(existing.id, "correcao", record);
+        return;
+      }
+    }
+  }
   record.id = existingIndex >= 0 ? list[existingIndex].id : crypto.randomUUID();
 
-  if (existingIndex >= 0) list[existingIndex] = { ...list[existingIndex], ...record };
-  else list.push(record);
+  const savedRecord = existingIndex >= 0 ? { ...previousRecord, ...record } : record;
+  if (existingIndex >= 0) list[existingIndex] = savedRecord;
+  else list.push(savedRecord);
 
-  persistUser();
+  if (key === "estoque") {
+    const oldQuantity = previousRecord ? Number(previousRecord.quantidade || 0) : 0;
+    const oldUnit = previousRecord?.unidade || savedRecord.unidade;
+    const newQuantity = Number(savedRecord.quantidade || 0);
+    if (oldUnit === savedRecord.unidade) {
+      savedRecord.quantidade = oldQuantity;
+      const delta = Math.round((newQuantity - oldQuantity) * 1000) / 1000;
+      if (delta !== 0) {
+        logStockMovement({
+          produto: savedRecord,
+          delta,
+          tipo: delta > 0 ? "Entrada (Ajuste manual)" : "Saída (Ajuste manual)",
+          origemId: savedRecord.id,
+          origemDescricao: previousRecord ? "Ajuste manual de quantidade no cadastro do produto." : "Saldo inicial informado no cadastro do produto."
+        });
+      }
+    } else {
+      savedRecord.unidade = oldUnit;
+      savedRecord.quantidade = oldQuantity;
+      if (oldQuantity !== 0) {
+        const unitChangeDelta = Math.round(-oldQuantity * 1000) / 1000;
+        logStockMovement({
+          produto: savedRecord,
+          delta: unitChangeDelta,
+          tipo: unitChangeDelta > 0 ? "Entrada (Alteração da unidade)" : "Saída (Alteração da unidade)",
+          origemId: savedRecord.id,
+          origemDescricao: `Baixa do saldo na unidade ${oldUnit} antes da alteração para ${record.unidade}.`
+        });
+      }
+      savedRecord.unidade = record.unidade;
+      savedRecord.quantidade = 0;
+      if (newQuantity !== 0) {
+        logStockMovement({
+          produto: savedRecord,
+          delta: newQuantity,
+          tipo: "Entrada (Alteração da unidade)",
+          origemId: savedRecord.id,
+          origemDescricao: `Novo saldo informado na unidade ${record.unidade}; não foi aplicada conversão entre unidades.`
+        });
+      }
+    }
+  }
+
+  if (key === "caderneta" && existingIndex < 0 && Number(record.pago) > 0) {
+    records("financeiro").push({
+      id: crypto.randomUUID(),
+      origem: `caderneta:${record.id}:${crypto.randomUUID()}`,
+      descricao: `Recebimento inicial (${record.cliente}): ${record.descricao}`,
+      valor: Number(record.pago),
+      categoria: "Recebimento de cliente",
+      tipo: "Receita",
+      status: "Pago",
+      data: todayISO()
+    });
+  }
+
+  if (!persistUser()) return;
   document.querySelector("#record-dialog").close();
   toast(editingId ? "Registro atualizado." : "Registro salvo.");
   editingId = null;
@@ -2474,6 +3140,25 @@ function saveRecord(event) {
 }
 
 function deleteRecord(key, id) {
+  if (key === "caderneta") {
+    const debt = records("caderneta").find(item => item.id === id);
+    if (debt?.canceladaNaOrigem) {
+      return toast("Esta pendência encerrada mantém o histórico da venda cancelada e não pode ser excluída.");
+    }
+  }
+  if (key === "financeiro") {
+    const financeRecord = records("financeiro").find(item => item.id === id);
+    if (!financeRecord) return;
+    if (isFinanceAdjustmentRecord(financeRecord)) {
+      return toast("Registros de estorno ou substituição não podem ser excluídos. O histórico financeiro é preservado.");
+    }
+    if (isLinkedFinanceRecord(financeRecord)) {
+      if (hasFinanceVoidAdjustment(financeRecord) || financeRecord.origemFinanceiraCancelada) {
+        return toast("Este lançamento já foi estornado ou corrigido. Não é possível estorná-lo novamente.");
+      }
+      return openFinanceAdjustmentDialog(financeRecord.id, "estorno");
+    }
+  }
   if (!confirm("Excluir este registro? Esta ação não pode ser desfeita.")) return;
   const user = currentUser();
   if (key === "servicos") {
@@ -2494,11 +3179,11 @@ function deleteRecord(key, id) {
         }
       });
     }
-    user.financeiro = records("financeiro").filter(item => item.origem !== `venda:${id}` && !String(item.origem || "").startsWith(`caderneta-venda:${id}`));
-    user.caderneta = records("caderneta").filter(item => item.origemVendaId !== id);
+    removeFinanceEntriesForSale(id, "excluída");
+    closeCadernetaEntriesForSale(id, "excluída");
   }
   user[key] = records(key).filter(item => item.id !== id);
-  persistUser();
+  if (!persistUser()) return;
   toast("Registro excluído.");
   render();
 }
@@ -2507,6 +3192,7 @@ function deleteRecord(key, id) {
 function enviarWhatsApp(tipo, id) {
   const item = records(tipo).find(r => r.id === id);
   if (!item) return;
+  if (tipo === "caderneta" && item.canceladaNaOrigem) return toast("Esta pendência foi encerrada porque a venda de origem foi cancelada.");
 
   const client = records("clientes").find(c =>
     (item.clienteId && c.id === item.clienteId) ||
@@ -2533,36 +3219,10 @@ function enviarWhatsApp(tipo, id) {
   const url = `https://wa.me/55${phoneDigits}?text=${encodeURIComponent(mensagem)}`;
   window.open(url, "_blank", "noopener,noreferrer");
 }
-function simularTransmissaoSEFAZ(nfDoc) {
-  const uf = "35";
-  const aamm = new Date().toISOString().slice(2, 7).replace("-", "");
-  const cnpj = onlyDigits(currentUser()?.fiscalConfig?.cnpj || "00000000000191").padStart(14, "0").slice(0, 14);
-  const mod = nfDoc.modelo.startsWith("NFC-e") ? "65" : nfDoc.modelo.startsWith("NFS-e") ? "99" : "55";
-  const serie = "001";
-  const numero = String(Math.floor(100000 + Math.random() * 899999)).padStart(9, "0");
-  const tpEmis = "1";
-  const cNF = String(Math.floor(10000000 + Math.random() * 89999999));
-
-  const base43 = `${uf}${aamm}${cnpj}${mod}${serie}${numero}${tpEmis}${cNF}`;
-  let peso = 2, soma = 0;
-  for (let i = base43.length - 1; i >= 0; i--) {
-    soma += Number(base43[i]) * peso;
-    peso = peso === 9 ? 2 : peso + 1;
-  }
-  const resto = soma % 11;
-  const dv = resto < 2 ? 0 : 11 - resto;
-
-  return {
-    chaveAcesso: `${base43}${dv}`,
-    protocolo: `135${Date.now().toString().slice(-12)}`,
-    numeroNota: numero,
-    serie
-  };
-}
-
 function exportarBackupJSON() {
   const user = currentUser();
   if (!user) return;
+  if (user.fiscalConfig?.tokenIntegracao && !confirm("O backup JSON é um arquivo legível e incluirá o token de integração fiscal salvo neste navegador. Guarde-o em local seguro. Deseja continuar?")) return;
   const blob = new Blob([JSON.stringify(user, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -2581,11 +3241,10 @@ function importarBackupJSON(file) {
     try {
       const parsed = JSON.parse(String(reader.result || "{}"));
       if (!parsed || typeof parsed !== "object") throw new Error("Arquivo inválido");
-      if (!confirm("Este backup será importado para a conta autenticada atual. Os dados legados existentes não serão removidos. Continuar?")) return;
+      if (!confirm("Restaurar este backup substituirá os dados locais atuais desta conta neste navegador pelo conteúdo do arquivo. Os dados na antiga chave legada não serão alterados. Faça outro backup antes de continuar. Deseja prosseguir?")) return;
       const { passwordHash, salt, ...backupData } = parsed;
       const user = ensureUserSchema({ ...currentUser(), ...backupData, email: authSession.user.email || "" });
-      const { passwordHash: ignoredHash, salt: ignoredSalt, ...workspace } = user;
-      localStorage.setItem(`gestor-facil-auth-user:${authSession.user.id}`, JSON.stringify(workspace));
+      if (!replaceCurrentUser(user)) return;
       toast("Backup importado para o espaço local desta conta. Os dados legados foram preservados.");
       render();
     } catch {
@@ -2687,8 +3346,7 @@ async function carregarDaNuvemSupabase() {
 
     const remote = sanitizeBackup(data[0].dados);
     const user = ensureUserSchema({ ...remote, email: authSession.user.email || "" });
-    const { passwordHash, salt, ...workspace } = user;
-    localStorage.setItem(`gestor-facil-auth-user:${userId}`, JSON.stringify(workspace));
+    if (!replaceCurrentUser(user)) return;
     toast("Backup remoto carregado. Os dados legados foram preservados.");
     render();
   } catch (error) {
@@ -2753,7 +3411,10 @@ function bindAppEvents() {
   }));
   document.querySelector("#toggle-negative-stock")?.addEventListener("change", e => {
     currentUser().config.permitirEstoqueNegativo = e.target.checked;
-    persistUser();
+    if (!persistUser()) {
+      e.target.checked = !e.target.checked;
+      return;
+    }
     toast(e.target.checked ? "Venda com estoque insuficiente permitida." : "Bloqueio de estoque insuficiente ativado.");
   });
 
@@ -2789,7 +3450,7 @@ function bindAppEvents() {
   fcCnpj?.addEventListener("input", () => {
     fcCnpj.value = formatCNPJ(fcCnpj.value);
     if (onlyDigits(fcCnpj.value).length === 14) {
-      buscarDadosPorCNPJ(fcCnpj.value, fcForm);
+      buscarDadosPorCNPJ(fcCnpj.value, fcForm, fcCnpj);
     }
   });
 
@@ -2797,6 +3458,7 @@ function bindAppEvents() {
     fcCep.value = formatCEP(fcCep.value);
     if (onlyDigits(fcCep.value).length === 8) {
       buscarEnderecoPorCEP(fcCep.value, {
+        source: fcCep,
         estado: fcForm.querySelector("#fc-estado"),
         cidade: fcForm.querySelector("#fc-cidade"),
         bairro: fcForm.querySelector("#fc-bairro"),
@@ -2823,7 +3485,7 @@ function bindAppEvents() {
       return;
     }
     currentUser().fiscalConfig = { ...currentUser().fiscalConfig, ...data };
-    persistUser();
+    if (!persistUser()) return;
     toast("Configurações fiscais salvas.");
     render();
   });
@@ -2836,7 +3498,7 @@ function bindAppEvents() {
     try {
       const dataUrl = await processProfileImage(file);
       currentUser().fotoPerfil = dataUrl;
-      persistUser();
+      if (!persistUser()) return;
       toast("Foto de perfil atualizada.");
       render();
     } catch {
@@ -2846,7 +3508,7 @@ function bindAppEvents() {
 
   document.querySelector("#btn-remove-photo")?.addEventListener("click", () => {
     currentUser().fotoPerfil = "";
-    persistUser();
+    if (!persistUser()) return;
     toast("Foto de perfil removida.");
     render();
   });
@@ -2877,7 +3539,11 @@ function bindAppEvents() {
 }
 
 function handleAction(action) {
-  const [verb, key, id] = action.split(":");
+  const [verb, ...segments] = action.split(":");
+  const key = segments[0] || "";
+  const id = segments.slice(1).join(":");
+  const targetId = segments.join(":");
+  if (verb === "finance-history") return showFinanceAdjustmentHistory(targetId);
   if (action === "menu") { document.querySelector("#sidebar")?.classList.toggle("open"); return; }
   if (action === "logout") { signOut(); return; }
   if (action === "quick-add") return showQuickAdd();
@@ -2888,19 +3554,29 @@ function handleAction(action) {
   if (action === "clear-data") {
     if (!authSession?.user) return renderAuth("login");
     if (confirm("Isso apagará o espaço local desta conta neste navegador. Os dados legados serão preservados. Continuar?")) {
-      localStorage.removeItem(`gestor-facil-auth-user:${authSession.user.id}`);
-      render();
+      try {
+        localStorage.removeItem(`gestor-facil-auth-user:${authSession.user.id}`);
+        if (activeWorkspaceUserId === authSession.user.id) {
+          activeWorkspaceUserId = null;
+          activeWorkspace = null;
+          activeWorkspaceSnapshot = null;
+        }
+        render();
+      } catch {
+        toast("Não foi possível limpar os dados locais neste navegador.");
+      }
     }
     return;
   }
   if (verb === "add") return openRecordDialog(key);
   if (verb === "edit") return openRecordDialog(key, id);
   if (verb === "delete") return deleteRecord(key, id);
-  if (verb === "pay") return registerPayment(key);
-  if (verb === "cancel-sale") return cancelSale(key);
-  if (verb === "nf-from-sale") return openNewFiscalDialog(key);
-  if (verb === "preview-nf") return previewFiscalDoc(key);
-  if (verb === "cancel-nf") return cancelFiscalDoc(key);
+  if (verb === "whats") return enviarWhatsApp(key, id);
+  if (verb === "pay") return registerPayment(targetId);
+  if (verb === "cancel-sale") return cancelSale(targetId);
+  if (verb === "nf-from-sale") return openNewFiscalDialog(targetId);
+  if (verb === "preview-nf") return previewFiscalDoc(targetId);
+  if (verb === "cancel-nf") return cancelFiscalDoc(targetId);
 }
 
 function showQuickAdd() {
